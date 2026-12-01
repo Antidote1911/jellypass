@@ -70,6 +70,10 @@ tenir compte des majuscules ni des accents. Préfixes : `titre:` `id:` `mdp:` `u
 `pj:` `nom:` `email:` ; `-mot` exclut, `"deux mots"` cherche l'expression exacte. Le bouton **?**
 du champ affiche l'aide, Échap efface.
 
+Les mots de passe sont affichés en clair dans les listes (colonne « Mot de passe ») et le panneau
+d'informations ; *Affichage → Masquer les mots de passe* (ou clic droit sur la liste) les remplace par
+`••••••••`. Les colonnes s'ajustent à leur contenu.
+
 Le style des boutons de la barre d'outils (icônes seules, texte sous / à côté, texte seul) se règle
 dans *Affichage* ou par clic droit sur la barre.
 

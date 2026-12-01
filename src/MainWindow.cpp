@@ -22,6 +22,8 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDropEvent>
+#include <QEventLoop>
+#include <QFrame>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
@@ -58,7 +60,7 @@ constexpr int KindRole = Qt::UserRole;
 constexpr int GroupIdRole = Qt::UserRole + 1;
 constexpr int IdRole = Qt::UserRole;
 constexpr int UserRowRole = Qt::UserRole + 2; // ligne de résultat = utilisateur Jellyfin
-constexpr int GroupColumn = 4;              // colonne « Groupe » (affichée pendant une recherche)
+constexpr int GroupColumn = 5;              // colonne « Groupe » (affichée pendant une recherche)
 
 constexpr int IdleLockMs = 10 * 60 * 1000;  // verrouillage après 10 min d'inactivité
 constexpr int ClipboardClearMs = 20 * 1000; // effacement du presse-papiers après 20 s
@@ -358,6 +360,16 @@ void MainWindow::buildMenus()
         });
     }
     tb->setToolButtonStyle(saved);
+    // Mots de passe : affichés en clair par défaut (listes et panneau d'informations).
+    view->addSeparator();
+    m_actHidePasswords = view->addAction(GroupIcons::icon(QStringLiteral("lock")), tr("&Masquer les mots de passe"));
+    m_actHidePasswords->setCheckable(true);
+    m_actHidePasswords->setChecked(QSettings().value("ui/hidePasswords", false).toBool());
+    connect(m_actHidePasswords, &QAction::toggled, this, [this](bool hide) {
+        QSettings().setValue("ui/hidePasswords", hide);
+        refreshTable();
+        updateDetails();
+    });
     // Clic droit sur la barre d'outils : même choix.
     tb->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(tb, &QToolBar::customContextMenuRequested, this, [tb, styleMenu](const QPoint& pos) {
@@ -521,7 +533,8 @@ QWidget* MainWindow::buildDatabasePage()
 
     auto* right = new QSplitter(Qt::Vertical, splitter);
     m_views = new QStackedWidget(right);
-    m_entryTable = makeTable({tr("Titre"), tr("Identifiant"), tr("URL"), tr("Modifié"), tr("Groupe")}, m_views, true);
+    m_entryTable = makeTable({tr("Titre"), tr("Identifiant"), tr("Mot de passe"), tr("URL"), tr("Modifié"), tr("Groupe")},
+                             m_views, true);
     // Colonne « Groupe » placée en tête, visible seulement pendant une recherche.
     m_entryTable->horizontalHeader()->moveSection(GroupColumn, 0);
     m_entryTable->setColumnHidden(GroupColumn, true);
@@ -529,7 +542,8 @@ QWidget* MainWindow::buildDatabasePage()
     m_tree->setAcceptDrops(true);
     m_tree->viewport()->setAcceptDrops(true);
     m_tree->viewport()->installEventFilter(this);
-    m_jellyfinTable = makeTable({tr("Pseudo"), tr("Nom réel"), tr("E-mail"), tr("Médiathèques"), tr("Serveur")}, m_views);
+    m_jellyfinTable = makeTable({tr("Identifiant"), tr("Mot de passe"), tr("Nom réel"), tr("E-mail"), tr("Médiathèques"), tr("Serveur")},
+                                 m_views);
     m_views->addWidget(m_entryTable);
     m_views->addWidget(m_jellyfinTable);
 
@@ -636,6 +650,8 @@ QWidget* MainWindow::buildDatabasePage()
             menu.addAction(m_actCopyPassword);
             if (table == m_entryTable)
                 menu.addAction(m_actOpenUrl);
+            menu.addSeparator();
+            menu.addAction(m_actHidePasswords);
             menu.exec(table->viewport()->mapToGlobal(pos));
         });
     }
@@ -656,7 +672,7 @@ void MainWindow::newDatabase()
         path += QLatin1String(".jpdb");
 
     MasterPasswordDialog dlg(tr("Mot de passe maître de la nouvelle base"), this);
-    if (dlg.exec() != QDialog::Accepted)
+    if (execEmbedded(dlg) != QDialog::Accepted)
         return;
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
@@ -729,6 +745,8 @@ void MainWindow::lockDatabase()
     if (!m_db)
         return;
     m_idleTimer.stop();
+    if (m_embedded)
+        m_embedded->reject(); // fenêtre intégrée ouverte : annulée (l'appelant voit m_db vide)
     m_db.reset();
     AttachmentFiles::cleanup(); // pièces jointes ouvertes : copies déchiffrées supprimées
     m_jellyfin->setServer({}, {});
@@ -749,7 +767,7 @@ void MainWindow::changeMasterPassword()
     if (!m_db)
         return;
     MasterPasswordDialog dlg(tr("Nouveau mot de passe maître"), this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     QString error;
@@ -870,6 +888,8 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 void MainWindow::closeEvent(QCloseEvent* event)
 {
     QSettings().setValue("window/geometry", saveGeometry());
+    if (m_embedded)
+        m_embedded->reject();
     event->accept();
 }
 
@@ -913,6 +933,73 @@ bool MainWindow::selectedIsUser() const
         return false;
     const auto* item = table->item(rows.first().row(), 0);
     return item && item->data(UserRowRole).toBool();
+}
+
+int MainWindow::execEmbedded(QDialog& dlg)
+{
+    if (m_embedded) // une seule page à la fois
+        return QDialog::Rejected;
+
+    QWidget* const previous = m_pages->currentWidget();
+    QWidget* const dlgParent = dlg.parentWidget();
+    const Qt::WindowFlags dlgFlags = dlg.windowFlags();
+
+    // Page : titre de la fenêtre en grand, trait, puis son contenu.
+    auto* page = new QWidget(m_pages);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(16, 12, 16, 12);
+    auto* title = new QLabel(dlg.windowTitle(), page);
+    title->setObjectName(QStringLiteral("PageTitle")); // grand et gras (feuille de style du thème)
+    auto* line = new QFrame(page);
+    line->setFrameShape(QFrame::HLine);
+    line->setFrameShadow(QFrame::Sunken);
+    layout->addWidget(title);
+    layout->addWidget(line);
+    dlg.setParent(page, Qt::Widget);
+    dlg.setMinimumSize(0, 0);
+    dlg.setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+    // Fenêtre sans zone extensible (mot de passe maître, groupe…) : hauteur naturelle, en haut,
+    // plutôt qu'étirée sur toute la page.
+    if (dlg.layout() && !(dlg.layout()->expandingDirections() & Qt::Vertical)) {
+        layout->addWidget(&dlg);
+        layout->addStretch(1);
+    } else {
+        layout->addWidget(&dlg, 1);
+    }
+    m_pages->addWidget(page);
+    m_pages->setCurrentWidget(page);
+    dlg.show();
+
+    // Pendant l'édition, menus et barre d'outils sont inactifs (comme KeePassXC).
+    menuBar()->setEnabled(false);
+    m_toolbar->setEnabled(false);
+    m_embedded = &dlg;
+
+    QEventLoop loop;
+    connect(&dlg, &QDialog::finished, &loop, &QEventLoop::exit);
+    const int result = loop.exec(QEventLoop::DialogExec);
+
+    m_embedded = nullptr;
+    menuBar()->setEnabled(true);
+    m_toolbar->setEnabled(true);
+    // Retour à la page précédente, sauf si la base a été verrouillée entre-temps.
+    if (m_pages->currentWidget() == page)
+        m_pages->setCurrentWidget(previous);
+    // La fenêtre appartient à l'appelant : elle est retirée de la page avant sa suppression.
+    layout->removeWidget(&dlg);
+    dlg.hide();
+    dlg.setParent(dlgParent, dlgFlags);
+    m_pages->removeWidget(page);
+    page->deleteLater();
+    return result;
+}
+
+// Mot de passe tel qu'affiché : en clair, ou masqué selon « Affichage → Masquer les mots de passe ».
+QString MainWindow::shownPassword(const QString& password) const
+{
+    if (password.isEmpty() || !m_actHidePasswords->isChecked())
+        return password;
+    return QStringLiteral("••••••••");
 }
 
 QUuid MainWindow::selectedId() const
@@ -1039,15 +1126,17 @@ void MainWindow::refreshTable()
             if (!u.attachments.isEmpty())
                 first->setToolTip(tr("%n pièce(s) jointe(s)", nullptr, static_cast<int>(u.attachments.size())));
             t->setItem(r, 0, first);
-            t->setItem(r, 1, cell(u.realName));
-            t->setItem(r, 2, cell(u.email));
-            t->setItem(r, 3, cell(libraryNames(u)));
+            t->setItem(r, 1, cell(shownPassword(u.password)));
+            t->setItem(r, 2, cell(u.realName));
+            t->setItem(r, 3, cell(u.email));
+            t->setItem(r, 4, cell(libraryNames(u)));
             auto* srv = cell(u.serverId.isEmpty() ? tr("Local uniquement") : tr("Lié"));
             srv->setIcon(QIcon::fromTheme(u.serverId.isEmpty() ? QStringLiteral("network-disconnect")
                                                                : QStringLiteral("network-connect")));
-            t->setItem(r, 4, srv);
+            t->setItem(r, 5, srv);
         }
         t->setSortingEnabled(true);
+        t->resizeColumnsToContents(); // colonnes ajustées au contenu (toujours redimensionnables)
     } else {
         const QUuid group = currentGroupId();
         QTableWidget* t = m_entryTable;
@@ -1075,10 +1164,11 @@ void MainWindow::refreshTable()
             }
             t->setItem(r, 0, first);
             t->setItem(r, 1, cell(e.username));
-            t->setItem(r, 2, cell(e.url));
+            t->setItem(r, 2, cell(shownPassword(e.password)));
+            t->setItem(r, 3, cell(e.url));
             auto* mod = cell(QLocale().toString(e.modified, QLocale::ShortFormat));
             mod->setData(Qt::UserRole + 1, e.modified);
-            t->setItem(r, 3, mod);
+            t->setItem(r, 4, mod);
             auto* groupCell = cell(g ? g->name : QString());
             if (g)
                 groupCell->setIcon(GroupDialog::iconFor(*g));
@@ -1102,16 +1192,18 @@ void MainWindow::refreshTable()
                                                        : withAttachmentBadge(JellyfinUserDialog::iconFor(u)));
                 t->setItem(r, 0, first);
                 t->setItem(r, 1, cell(u.username));
-                t->setItem(r, 2, cell(u.serverId.isEmpty() ? QString() : m_db->jellyfin.serverUrl));
+                t->setItem(r, 2, cell(shownPassword(u.password)));
+                t->setItem(r, 3, cell(u.serverId.isEmpty() ? QString() : m_db->jellyfin.serverUrl));
                 auto* mod = cell(QLocale().toString(u.modified, QLocale::ShortFormat));
                 mod->setData(Qt::UserRole + 1, u.modified);
-                t->setItem(r, 3, mod);
+                t->setItem(r, 4, mod);
                 auto* groupCell = cell(QStringLiteral("Jellyfin"));
                 groupCell->setIcon(jellyfinIcon);
                 t->setItem(r, GroupColumn, groupCell);
             }
         }
         t->setSortingEnabled(true);
+        t->resizeColumnsToContents();
     }
 
     if (searching)
@@ -1147,7 +1239,7 @@ void MainWindow::updateDetails()
                                                          : QStringLiteral("<a href='mailto:%1'>%1</a>")
                                                                .arg(u->email.toHtmlEscaped()));
             html += row(tr("Mot de passe"), u->password.isEmpty() ? tr("<i>(aucun / inconnu)</i>")
-                                                                  : QStringLiteral("••••••••"));
+                                                                  : shownPassword(u->password).toHtmlEscaped());
             html += row(tr("Médiathèques"), libraryNames(*u).toHtmlEscaped());
             html += row(tr("Serveur"), u->serverId.isEmpty() ? tr("Non lié")
                                                              : tr("Lié (id <code>%1</code>)").arg(u->serverId));
@@ -1161,7 +1253,7 @@ void MainWindow::updateDetails()
         path = QStringLiteral("%1 / <b>%2</b>").arg((g ? g->name : QString()).toHtmlEscaped(), e->title.toHtmlEscaped());
         html += QStringLiteral("<table>");
         html += row(tr("Identifiant"), e->username.toHtmlEscaped());
-        html += row(tr("Mot de passe"), e->password.isEmpty() ? QString() : QStringLiteral("••••••••"));
+        html += row(tr("Mot de passe"), shownPassword(e->password).toHtmlEscaped());
         const QUrl url = QUrl::fromUserInput(e->url);
         html += row(tr("URL"), e->url.isEmpty() ? QString()
                                                 : QStringLiteral("<a href='%1'>%2</a>")
@@ -1296,7 +1388,7 @@ void MainWindow::addEntry()
     e.created = e.modified = QDateTime::currentDateTime();
 
     EntryDialog dlg(e, selectableGroups(e.groupId), true, this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     m_db->entries.append(dlg.entry());
     persist();
@@ -1310,7 +1402,7 @@ void MainWindow::editEntry(const QUuid& id)
     if (!e)
         return;
     EntryDialog dlg(*e, selectableGroups(e->groupId), false, this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     if (auto* target = m_db->findEntry(id)) {
         *target = dlg.entry();
@@ -1337,7 +1429,7 @@ void MainWindow::addJellyfinUser()
     u.created = u.modified = QDateTime::currentDateTime();
 
     JellyfinUserDialog dlg(m_jellyfin, m_seerr, m_db->jellyfin.libraries, u, true, this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     rememberLibraries(dlg.fetchedLibraries());
     m_db->jellyfinUsers.append(dlg.user());
@@ -1352,7 +1444,7 @@ void MainWindow::editJellyfinUser(const QUuid& id)
     if (!u)
         return;
     JellyfinUserDialog dlg(m_jellyfin, m_seerr, m_db->jellyfin.libraries, *u, false, this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     rememberLibraries(dlg.fetchedLibraries());
     if (auto* target = m_db->findJellyfinUser(id)) {
@@ -1455,7 +1547,7 @@ void MainWindow::addGroup()
         return;
     Group g{QUuid::createUuid(), {}, QStringLiteral("folder"), {}, {}};
     GroupDialog dlg(g, true, this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     g = dlg.group();
     m_db->groups.append(g);
@@ -1473,7 +1565,7 @@ void MainWindow::editGroup()
         return;
     const QUuid id = g->id;
     GroupDialog dlg(*g, false, this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     if (Group* target = m_db->findGroup(id)) {
         *target = dlg.group();
@@ -1580,7 +1672,7 @@ void MainWindow::copyUsername()
     const QUuid id = selectedId();
     if (selectedIsUser()) {
         if (const auto* u = m_db->findJellyfinUser(id))
-            copyToClipboard(u->username, tr("Pseudo"));
+            copyToClipboard(u->username, tr("Identifiant"));
     } else if (const auto* e = m_db->findEntry(id)) {
         copyToClipboard(e->username, tr("Identifiant"));
     }
@@ -1655,7 +1747,7 @@ void MainWindow::configureJellyfin()
     if (!m_db)
         return;
     JellyfinSettingsDialog dlg(m_db->jellyfin, this);
-    if (dlg.exec() != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
         return;
     const JellyfinConfig updated = dlg.config();
     m_db->jellyfin.serverUrl = updated.serverUrl;

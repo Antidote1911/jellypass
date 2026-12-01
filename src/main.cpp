@@ -1,5 +1,6 @@
 #include "Crypto.h"
 #include "MainWindow.h"
+#include "Theme.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -25,6 +26,7 @@ int main(int argc, char* argv[])
 #endif
 
     QApplication app(argc, argv);
+    theme::apply(app); // thème sombre (celui de hydra64)
     QApplication::setApplicationName(QStringLiteral("JellyPass"));
     QApplication::setOrganizationName(QStringLiteral("JellyPass"));
     QApplication::setApplicationVersion(QStringLiteral(JELLYPASS_VERSION));

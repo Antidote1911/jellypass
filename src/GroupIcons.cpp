@@ -134,14 +134,20 @@ QIcon icon(const QString& name, const QString& color)
     QSvgRenderer renderer(svg);
     QIcon result;
     // Plusieurs tailles nettes (et leurs équivalents HiDPI) plutôt qu'une mise à l'échelle floue.
+    // Version « désactivée » dessinée à part, très estompée : le grisé automatique de Qt est à peine
+    // visible sur des icônes au trait d'une seule couleur (barre d'outils).
     for (int size : {16, 22, 24, 32, 48, 64, 96}) {
-        QPixmap pm(size, size);
-        pm.fill(Qt::transparent);
-        QPainter p(&pm);
-        p.setRenderHint(QPainter::Antialiasing);
-        renderer.render(&p, QRectF(0, 0, size, size));
-        p.end();
-        result.addPixmap(pm);
+        for (const QIcon::Mode mode : {QIcon::Normal, QIcon::Disabled}) {
+            QPixmap pm(size, size);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing);
+            if (mode == QIcon::Disabled)
+                p.setOpacity(0.25);
+            renderer.render(&p, QRectF(0, 0, size, size));
+            p.end();
+            result.addPixmap(pm, mode);
+        }
     }
     cache.insert(key, result);
     return result;

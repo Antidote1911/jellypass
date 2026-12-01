@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JellyPass VERSION 0.1.0 LANGUAGES C CXX)
+project(JellyPass VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,6 +45,8 @@ qt_add_executable(jellypass
     src/JellyfinSettingsDialog.h src/JellyfinSettingsDialog.cpp
     src/MainWindow.h src/MainWindow.cpp
     data/data.qrc
+    data/style/style.qrc
+    src/Theme.h src/Theme.cpp
 )
 
 target_compile_definitions(jellypass PRIVATE JELLYPASS_VERSION="${PROJECT_VERSION}")

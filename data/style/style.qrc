@@ -1,0 +1,10 @@
+<RCC>
+    <!-- Coche et chevron du thème sombre (repris de hydra64) -->
+    <qresource prefix="/style">
+        <file>check.svg</file>
+        <file>check-disabled.svg</file>
+        <file>chevron-down.svg</file>
+        <file>chevron-down-hover.svg</file>
+        <file>chevron-down-disabled.svg</file>
+    </qresource>
+</RCC>

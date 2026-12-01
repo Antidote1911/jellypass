@@ -4,6 +4,7 @@
 #include "JellyfinClient.h"
 
 #include <QMainWindow>
+#include <QDialog>
 #include <QPointer>
 #include <QTimer>
 
@@ -98,6 +99,10 @@ private:
     bool isSearching() const;
     QTableWidget* currentTable() const;
     bool selectedIsUser() const; // la ligne sélectionnée est un utilisateur Jellyfin
+    // Affiche `dlg` comme une page de la fenêtre principale (à la manière de KeePassXC) au lieu
+    // d'une fenêtre séparée, et attend sa fermeture comme QDialog::exec().
+    int execEmbedded(QDialog& dlg);
+    QString shownPassword(const QString& password) const;
     QUuid currentGroupId() const;
     QUuid selectedId() const;
     void selectId(const QUuid& id);
@@ -160,5 +165,7 @@ private:
     QAction* m_actJellyfinAdd = nullptr;
     QAction* m_actAbout = nullptr;
     QAction* m_actGenerator = nullptr;
+    QAction* m_actHidePasswords = nullptr;
     QPointer<PasswordGeneratorDialog> m_generator; // générateur autonome (non modal)
+    QPointer<QDialog> m_embedded;                  // fenêtre affichée dans la fenêtre principale
 };

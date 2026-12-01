@@ -90,7 +90,7 @@ JellyfinUserDialog::JellyfinUserDialog(JellyfinClient* client, SeerrClient* seer
     pseudoRow->setContentsMargins(0, 0, 0, 0);
     pseudoRow->addWidget(m_iconButton);
     pseudoRow->addWidget(m_username, 1);
-    form->addRow(tr("Pseudo :"), pseudoRow);
+    form->addRow(tr("Identifiant :"), pseudoRow);
     form->addRow(tr("Nom réel :"), m_realName);
     form->addRow(tr("E-mail :"), m_email);
     form->addRow(tr("Mot de passe :"), m_password);
@@ -177,8 +177,8 @@ void JellyfinUserDialog::updateServerStatus()
         m_serverStatus->setText(tr("<i>Serveur Jellyfin non configuré (menu Jellyfin → Configurer les serveurs) : "
                                    "l'utilisateur ne sera enregistré que localement.</i>"));
     } else if (linked) {
-        m_serverStatus->setText(tr("Compte lié au serveur <b>%1</b> (id <code>%2</code>). Les modifications du "
-                                   "pseudo, du mot de passe et des médiathèques y seront appliquées.")
+        m_serverStatus->setText(tr("Compte lié au serveur <b>%1</b> (id <code>%2</code>). Les modifications de "
+                                   "l'identifiant, du mot de passe et des médiathèques y seront appliquées.")
                                     .arg(m_client->baseUrl().toHtmlEscaped(), m_serverState.serverId));
     } else if (m_createOnServer->isChecked()) {
         m_serverStatus->setText(tr("Le compte sera créé sur <b>%1</b>.").arg(m_client->baseUrl().toHtmlEscaped()));
@@ -305,7 +305,7 @@ void JellyfinUserDialog::accept()
 
     const JellyfinUser f = formUser();
     if (f.username.isEmpty()) {
-        QMessageBox::warning(this, windowTitle(), tr("Le pseudo est obligatoire."));
+        QMessageBox::warning(this, windowTitle(), tr("L'identifiant est obligatoire."));
         m_username->setFocus();
         return;
     }
@@ -373,7 +373,7 @@ void JellyfinUserDialog::syncNextStep()
     QPointer<JellyfinUserDialog> self(this);
 
     if (f.username != m_serverState.username) {
-        setBusy(true, tr("Changement du pseudo…"));
+        setBusy(true, tr("Changement de l'identifiant…"));
         m_client->renameUser(id, f.username, [this, self, f](bool ok, const QJsonDocument&, const QString& err) {
             if (!self) return;
             if (!ok) return fail(tr("Impossible de renommer l'utilisateur :\n%1").arg(err));
