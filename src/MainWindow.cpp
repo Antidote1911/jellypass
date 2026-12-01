@@ -738,6 +738,15 @@ void MainWindow::onDatabaseOpened(std::unique_ptr<Database> db)
     m_pages->setCurrentWidget(m_databasePage);
     m_idleTimer.start();
     updateActions();
+
+    if (!m_db->upgradeBackup().isEmpty())
+        QMessageBox::information(
+            this, tr("Base convertie en Serpent-256"),
+            tr("La base était chiffrée avec l'ancien format (XChaCha20-Poly1305) : elle est maintenant "
+               "chiffrée en <b>Serpent-256</b>, avec une nouvelle clé dérivée du même mot de passe maître.<br><br>"
+               "Le fichier d'origine a été conservé, toujours chiffré :<br><code>%1</code><br><br>"
+               "Vous pouvez le supprimer une fois la base vérifiée.")
+                .arg(m_db->upgradeBackup().toHtmlEscaped()));
 }
 
 void MainWindow::lockDatabase()

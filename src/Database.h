@@ -82,6 +82,9 @@ public:
     bool changeMasterPassword(const QString& newPassword, QString* error);
 
     QString path() const { return m_path; }
+    // Copie de sauvegarde laissée par la conversion d'une base au format 1 lors de son ouverture
+    // (vide si la base n'a pas été convertie).
+    QString upgradeBackup() const { return m_upgradeBackup; }
 
     PasswordEntry* findEntry(const QUuid& id);
     JellyfinUser* findJellyfinUser(const QUuid& id);
@@ -104,6 +107,9 @@ private:
     bool fromJson(const QByteArray& json);
 
     QString m_path;
+    bool upgradeFromLegacy(const QString& masterPassword, QString* error);
+
     crypto::KdfParams m_params;
+    QString m_upgradeBackup;
     std::unique_ptr<SecureKey> m_key;
 };

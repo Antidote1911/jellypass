@@ -12,20 +12,29 @@
 //   "JPDB" | version u16 | réservé u16 | opsLimit u64 | memLimit u64 | sel | nonce | texte chiffré
 // L'en-tête complet est utilisé comme données associées (AAD) : toute
 // modification de l'en-tête invalide l'authentification.
+//   version 1 : XChaCha20-Poly1305, nonce de 24 octets (lue seulement, convertie à l'ouverture)
+//   version 2 : Serpent-256/GCM, nonce de 12 octets
 
 namespace {
 
 constexpr char Magic[] = "JPDB";
-constexpr quint16 FormatVersion = 1;
+constexpr quint16 LegacyFormatVersion = 1; // XChaCha20-Poly1305
+constexpr quint16 FormatVersion = 2;       // Serpent-256/GCM
+constexpr crypto::Cipher FormatCipher = crypto::Cipher::Serpent256Gcm;
+
+crypto::Cipher cipherFor(quint16 version)
+{
+    return version == LegacyFormatVersion ? crypto::Cipher::XChaCha20Poly1305 : crypto::Cipher::Serpent256Gcm;
+}
 
 QString tr(const char* s)
 {
     return QCoreApplication::translate("Database", s);
 }
 
-int headerSize()
+int headerSize(crypto::Cipher cipher)
 {
-    return 4 + 2 + 2 + 8 + 8 + crypto::saltSize() + crypto::nonceSize();
+    return 4 + 2 + 2 + 8 + 8 + crypto::saltSize() + crypto::nonceSize(cipher);
 }
 
 QByteArray buildHeader(const crypto::KdfParams& p, const QByteArray& nonce)
@@ -122,8 +131,18 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
     QByteArray data = file.readAll();
     file.close();
 
-    const int hSize = headerSize();
-    if (data.size() < hSize + crypto::macSize() || !data.startsWith(Magic)) {
+    if (data.size() < 6 || !data.startsWith(Magic)) {
+        if (error) *error = tr("Ce fichier n'est pas une base JellyPass valide.");
+        return nullptr;
+    }
+    const quint16 version = static_cast<quint16>((static_cast<uchar>(data.at(4)) << 8) | static_cast<uchar>(data.at(5)));
+    if (version != FormatVersion && version != LegacyFormatVersion) {
+        if (error) *error = tr("Version de format non prise en charge (%1).").arg(version);
+        return nullptr;
+    }
+    const crypto::Cipher cipher = cipherFor(version);
+    const int hSize = headerSize(cipher);
+    if (data.size() < hSize + crypto::macSize()) {
         if (error) *error = tr("Ce fichier n'est pas une base JellyPass valide.");
         return nullptr;
     }
@@ -131,18 +150,14 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
     const QByteArray header = data.left(hSize);
     QDataStream ds(header);
     ds.setByteOrder(QDataStream::BigEndian);
-    ds.skipRawData(4);
-    quint16 version = 0, reserved = 0;
+    ds.skipRawData(6);
+    quint16 reserved = 0;
     crypto::KdfParams params;
-    ds >> version >> reserved >> params.opsLimit >> params.memLimit;
-    if (version != FormatVersion) {
-        if (error) *error = tr("Version de format non prise en charge (%1).").arg(version);
-        return nullptr;
-    }
+    ds >> reserved >> params.opsLimit >> params.memLimit;
     params.salt.resize(crypto::saltSize());
     ds.readRawData(params.salt.data(), crypto::saltSize());
-    QByteArray nonce(crypto::nonceSize(), Qt::Uninitialized);
-    ds.readRawData(nonce.data(), crypto::nonceSize());
+    QByteArray nonce(crypto::nonceSize(cipher), Qt::Uninitialized);
+    ds.readRawData(nonce.data(), crypto::nonceSize(cipher));
 
     std::unique_ptr<Database> db(new Database);
     db->m_path = path;
@@ -153,7 +168,7 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
         return nullptr;
     }
 
-    auto plain = crypto::decrypt(data.mid(hSize), header, nonce, *db->m_key);
+    auto plain = crypto::decrypt(cipher, data.mid(hSize), header, nonce, *db->m_key);
     if (!plain) {
         if (error) *error = tr("Mot de passe maître incorrect ou fichier corrompu.");
         return nullptr;
@@ -164,15 +179,49 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
         if (error) *error = tr("Le contenu de la base est illisible.");
         return nullptr;
     }
+
+    if (version == LegacyFormatVersion && !db->upgradeFromLegacy(masterPassword, error))
+        return nullptr;
     return db;
+}
+
+// Conversion d'une base au format 1 (XChaCha20-Poly1305) en Serpent-256 : le fichier d'origine est
+// d'abord copié à côté (« .v1-xchacha20.bak », toujours chiffré par le même mot de passe), puis
+// la base est réécrite avec un nouveau sel, donc une nouvelle clé (jamais la même clé pour les
+// deux algorithmes). En cas d'échec, le fichier d'origine reste intact.
+bool Database::upgradeFromLegacy(const QString& masterPassword, QString* error)
+{
+    const QString backup = m_path + QStringLiteral(".v1-xchacha20.bak");
+    if (!QFile::exists(backup) && !QFile::copy(m_path, backup)) {
+        if (error) *error = tr("Conversion en Serpent-256 impossible : la copie de sauvegarde « %1 » n'a pas pu être créée.")
+                                .arg(backup);
+        return false;
+    }
+    QFile::setPermissions(backup, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+
+    auto params = crypto::newKdfParams();
+    auto key = std::make_unique<SecureKey>();
+    if (!crypto::deriveKey(masterPassword, params, *key)) {
+        if (error) *error = tr("Conversion en Serpent-256 impossible : la dérivation de la clé a échoué.");
+        return false;
+    }
+    m_params = params;
+    m_key = std::move(key);
+    QString saveError;
+    if (!save(&saveError)) {
+        if (error) *error = tr("Conversion en Serpent-256 impossible : %1").arg(saveError);
+        return false;
+    }
+    m_upgradeBackup = backup;
+    return true;
 }
 
 bool Database::save(QString* error)
 {
-    const QByteArray nonce = crypto::randomBytes(crypto::nonceSize());
+    const QByteArray nonce = crypto::randomBytes(crypto::nonceSize(FormatCipher));
     const QByteArray header = buildHeader(m_params, nonce);
     QByteArray plain = toJson();
-    const QByteArray cipher = crypto::encrypt(plain, header, nonce, *m_key);
+    const QByteArray cipher = crypto::encrypt(FormatCipher, plain, header, nonce, *m_key);
     crypto::wipe(plain);
 
     // Écriture atomique : le fichier n'est remplacé qu'une fois entièrement écrit.

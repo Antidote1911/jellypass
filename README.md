@@ -24,7 +24,9 @@ Sur Packarch : `sudo pacman -S jellypass` (dépôt `[packarch]`).
 Toute la cryptographie est confiée à **Botan 3**.
 
 - Clé dérivée du mot de passe maître par **Argon2id** (256 Mio, 3 passes, sel aléatoire).
-- Base chiffrée en **XChaCha20-Poly1305** ; l'en-tête est authentifié, un nouveau nonce est tiré à chaque enregistrement.
+- Base chiffrée en **Serpent-256** (mode GCM, authentifié) ; l'en-tête est authentifié, un nouveau nonce est tiré à chaque enregistrement.
+- Les bases de l'ancien format (XChaCha20-Poly1305, JellyPass 0.1.x) sont converties automatiquement à leur ouverture :
+  le fichier d'origine est d'abord copié en `<base>.jpdb.v1-xchacha20.bak`, puis la base est réécrite avec un nouveau sel.
 - Écriture atomique (`QSaveFile`), fichier en `0600`, enregistrement automatique après chaque modification.
 - Clé en mémoire protégée (`Botan::secure_vector` : mémoire verrouillée, effacée à la libération), core dumps désactivés.
 - Verrouillage automatique après 10 min d'inactivité ; presse-papiers effacé après 20 s (et masqué de l'historique Klipper).

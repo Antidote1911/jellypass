@@ -31,6 +31,12 @@ private:
 
 namespace crypto {
 
+// Chiffrement authentifié (AEAD) de la base.
+enum class Cipher {
+    XChaCha20Poly1305, // format 1 : lu seulement, pour convertir les anciennes bases
+    Serpent256Gcm,     // format 2 : Serpent (clé de 256 bits) en mode GCM, nonce de 96 bits
+};
+
 struct KdfParams
 {
     quint64 opsLimit = 0; // Argon2id : nombre de passes (t)
@@ -42,7 +48,7 @@ struct KdfParams
 bool init();
 
 int saltSize();
-int nonceSize();
+int nonceSize(Cipher cipher);
 int macSize();
 
 // Paramètres Argon2id par défaut avec un sel aléatoire neuf.
@@ -51,10 +57,11 @@ KdfParams newKdfParams();
 // Dérive une clé à partir du mot de passe maître (Argon2id, parallélisme 1).
 bool deriveKey(const QString& password, const KdfParams& params, SecureKey& out);
 
-// XChaCha20-Poly1305 (AEAD). `aad` est authentifié mais non chiffré.
+// Chiffrement authentifié. `aad` est authentifié mais non chiffré.
 // Sortie : texte chiffré suivi de l'étiquette d'authentification de 16 octets.
-QByteArray encrypt(const QByteArray& plain, const QByteArray& aad, const QByteArray& nonce, const SecureKey& key);
-std::optional<QByteArray> decrypt(const QByteArray& cipher, const QByteArray& aad, const QByteArray& nonce,
+QByteArray encrypt(Cipher cipher, const QByteArray& plain, const QByteArray& aad, const QByteArray& nonce,
+                   const SecureKey& key);
+std::optional<QByteArray> decrypt(Cipher cipher, const QByteArray& data, const QByteArray& aad, const QByteArray& nonce,
                                   const SecureKey& key);
 
 QByteArray randomBytes(int size);
