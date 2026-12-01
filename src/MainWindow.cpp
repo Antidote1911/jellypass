@@ -293,9 +293,15 @@ void MainWindow::buildActions()
     connect(m_actAbout, &QAction::triggered, this, [this] {
         QMessageBox::about(this, tr("À propos de JellyPass"),
                            tr("<h3>JellyPass %1</h3>"
-                              "<p>Gestionnaire de mots de passe chiffré avec gestion des utilisateurs Jellyfin.</p>"
-                              "<p>Chiffrement : Argon2id + XChaCha20-Poly1305 (Botan %2).</p>")
-                               .arg(QStringLiteral(JELLYPASS_VERSION), QString::fromStdString(Botan::short_version_string())));
+                              "<p>Gestionnaire de mots de passe chiffré avec gestion des utilisateurs "
+                              "Jellyfin et Jellyseerr.</p>"
+                              "<p><b>Dérivation de clé :</b> Argon2id (1 Gio, 3 passes, 4 fils)<br>"
+                              "<b>Chiffrement :</b> cascade XChaCha20-Poly1305 → AES-256/GCM → Serpent-256/GCM<br>"
+                              "<b>Sous-clés :</b> HKDF-SHA-512, renouvelées à chaque enregistrement</p>"
+                              "<p>Botan %2 · Qt %3</p>")
+                               .arg(QStringLiteral(JELLYPASS_VERSION),
+                                    QString::fromStdString(Botan::short_version_string()),
+                                    QString::fromLatin1(qVersion())));
     });
 }
 
