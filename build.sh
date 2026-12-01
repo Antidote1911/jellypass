@@ -35,7 +35,7 @@ done
 missing=()
 command -v cmake >/dev/null || missing+=(cmake)
 command -v pkg-config >/dev/null || missing+=(pkgconf)
-pkg-config --exists Qt6Widgets Qt6Network 2>/dev/null || missing+=(qt6-base)
+pkg-config --exists Qt6Widgets Qt6Network Qt6DBus 2>/dev/null || missing+=(qt6-base)
 pkg-config --exists Qt6Svg 2>/dev/null || missing+=(qt6-svg)
 pkg-config --exists botan-3 2>/dev/null || missing+=(botan)
 if ((${#missing[@]})); then

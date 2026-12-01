@@ -9,6 +9,7 @@
 #include "MasterPasswordDialog.h"
 #include "PasswordField.h"
 #include "PasswordGeneratorDialog.h"
+#include "ScreenLockListener.h"
 #include "Search.h"
 #include "SeerrClient.h"
 
@@ -194,6 +195,9 @@ MainWindow::MainWindow(QWidget* parent)
         lockDatabase();
     });
     qApp->installEventFilter(this);
+
+    // Mise en veille de l'ordinateur, verrouillage de la session ou de l'écran : base verrouillée.
+    connect(new ScreenLockListener(this), &ScreenLockListener::lockRequested, this, &MainWindow::lockNow);
 
     m_clipboardTimer.setSingleShot(true);
     connect(&m_clipboardTimer, &QTimer::timeout, this, [this] {
@@ -741,12 +745,26 @@ void MainWindow::onDatabaseOpened(std::unique_ptr<Database> db)
 
     if (!m_db->upgradeBackup().isEmpty())
         QMessageBox::information(
-            this, tr("Base convertie en Serpent-256"),
-            tr("La base était chiffrée avec l'ancien format (XChaCha20-Poly1305) : elle est maintenant "
-               "chiffrée en <b>Serpent-256</b>, avec une nouvelle clé dérivée du même mot de passe maître.<br><br>"
+            this, tr("Base convertie au nouveau format"),
+            tr("La base utilisait un ancien format de chiffrement. Elle est maintenant chiffrée par une "
+               "<b>cascade triple</b> (XChaCha20-Poly1305, AES-256 et Serpent-256), avec une nouvelle clé "
+               "dérivée du même mot de passe maître (Argon2id renforcé).<br><br>"
                "Le fichier d'origine a été conservé, toujours chiffré :<br><code>%1</code><br><br>"
                "Vous pouvez le supprimer une fois la base vérifiée.")
                 .arg(m_db->upgradeBackup().toHtmlEscaped()));
+}
+
+// Verrouillage demandé par le système (veille, session verrouillée) : immédiat, ou dès la fermeture
+// de la boîte de dialogue ouverte (son code utilise encore la base).
+void MainWindow::lockNow()
+{
+    if (!m_db)
+        return;
+    if (QApplication::activeModalWidget()) {
+        QTimer::singleShot(500, this, &MainWindow::lockNow);
+        return;
+    }
+    lockDatabase();
 }
 
 void MainWindow::lockDatabase()

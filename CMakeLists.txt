@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
-project(JellyPass VERSION 0.2.0 LANGUAGES C CXX)
+project(JellyPass VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Svg DBus)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(BOTAN REQUIRED IMPORTED_TARGET botan-3>=3.0)
 
@@ -37,6 +37,7 @@ qt_add_executable(jellypass
     src/GroupDialog.h src/GroupDialog.cpp
     src/GroupIcons.h src/GroupIcons.cpp
     src/Search.h src/Search.cpp
+    src/ScreenLockListener.h src/ScreenLockListener.cpp
     src/IconPicker.h src/IconPicker.cpp
     src/icons/groups/groups.qrc
     src/AttachmentFiles.h src/AttachmentFiles.cpp
@@ -51,7 +52,7 @@ qt_add_executable(jellypass
 
 target_compile_definitions(jellypass PRIVATE JELLYPASS_VERSION="${PROJECT_VERSION}")
 target_compile_options(jellypass PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(jellypass PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg PkgConfig::BOTAN zxcvbn)
+target_link_libraries(jellypass PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::DBus PkgConfig::BOTAN zxcvbn)
 
 include(GNUInstallDirs)
 install(TARGETS jellypass RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

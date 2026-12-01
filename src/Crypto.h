@@ -31,38 +31,50 @@ private:
 
 namespace crypto {
 
-// Chiffrement authentifié (AEAD) de la base.
-enum class Cipher {
-    XChaCha20Poly1305, // format 1 : lu seulement, pour convertir les anciennes bases
-    Serpent256Gcm,     // format 2 : Serpent (clé de 256 bits) en mode GCM, nonce de 96 bits
+// Anciens chiffrements, lus seulement pour convertir les bases des formats 1 et 2.
+enum class LegacyCipher {
+    XChaCha20Poly1305, // format 1, nonce de 24 octets
+    Serpent256Gcm,     // format 2, nonce de 12 octets
 };
 
 struct KdfParams
 {
-    quint64 opsLimit = 0; // Argon2id : nombre de passes (t)
-    quint64 memLimit = 0; // Argon2id : mémoire en octets (M = memLimit / 1024 Kio)
+    quint64 opsLimit = 0;    // Argon2id : nombre de passes (t)
+    quint64 memLimit = 0;    // Argon2id : mémoire en octets (M = memLimit / 1024 Kio)
+    quint32 parallelism = 1; // Argon2id : nombre de fils (p) ; 1 dans les formats 1 et 2
     QByteArray salt;
 };
 
-// Vérifie que Botan et le générateur aléatoire du système sont disponibles.
+// Vérifie que Botan, ses algorithmes et le générateur aléatoire du système sont disponibles.
 bool init();
 
 int saltSize();
-int nonceSize(Cipher cipher);
 int macSize();
+int legacyNonceSize(LegacyCipher cipher);
+int fileSaltSize();    // sel tiré à chaque enregistrement (format 3)
+int cascadeOverhead(); // octets ajoutés par la cascade (trois étiquettes d'authentification)
 
-// Paramètres Argon2id par défaut avec un sel aléatoire neuf.
-KdfParams newKdfParams();
-
-// Dérive une clé à partir du mot de passe maître (Argon2id, parallélisme 1).
+// Dérive la clé maîtresse à partir du mot de passe maître (Argon2id) avec les paramètres donnés.
 bool deriveKey(const QString& password, const KdfParams& params, SecureKey& out);
 
-// Chiffrement authentifié. `aad` est authentifié mais non chiffré.
-// Sortie : texte chiffré suivi de l'étiquette d'authentification de 16 octets.
-QByteArray encrypt(Cipher cipher, const QByteArray& plain, const QByteArray& aad, const QByteArray& nonce,
-                   const SecureKey& key);
-std::optional<QByteArray> decrypt(Cipher cipher, const QByteArray& data, const QByteArray& aad, const QByteArray& nonce,
-                                  const SecureKey& key);
+// Nouvelle clé maîtresse : sel aléatoire neuf et paramètres par défaut (1 Gio, 3 passes, 4 fils).
+// Si la mémoire manque, la quantité est réduite de moitié jusqu'à 256 Mio. `params` reçoit les
+// paramètres réellement utilisés, à écrire dans l'en-tête.
+bool deriveNewKey(const QString& password, KdfParams& params, SecureKey& out);
+
+// Cascade triple de chiffrements authentifiés (format 3), de l'intérieur vers l'extérieur :
+// XChaCha20-Poly1305, AES-256/GCM, Serpent-256/GCM. Chaque couche a sa propre clé et son propre
+// nonce, dérivés de la clé maîtresse et de `fileSalt` par HKDF-SHA-512 : un sel neuf à chaque
+// enregistrement donne des sous-clés neuves, donc jamais deux fois le même couple clé/nonce.
+// `aad` (l'en-tête) est authentifié par chaque couche.
+QByteArray sealCascade(const QByteArray& plain, const QByteArray& aad, const QByteArray& fileSalt,
+                       const SecureKey& masterKey);
+std::optional<QByteArray> openCascade(const QByteArray& data, const QByteArray& aad, const QByteArray& fileSalt,
+                                      const SecureKey& masterKey);
+
+// Déchiffrement d'une base au format 1 ou 2 (un seul chiffrement, clé maîtresse utilisée directement).
+std::optional<QByteArray> decryptLegacy(LegacyCipher cipher, const QByteArray& data, const QByteArray& aad,
+                                        const QByteArray& nonce, const SecureKey& masterKey);
 
 QByteArray randomBytes(int size);
 void wipe(QByteArray& data);

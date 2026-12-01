@@ -5,7 +5,7 @@ catégorie **Jellyfin** qui crée et gère directement les comptes sur votre ser
 
 ## Compilation
 
-Dépendances : Qt 6 (Widgets, Network), Botan 3, CMake.
+Dépendances : Qt 6 (Widgets, Network, Svg, DBus), Botan 3, CMake.
 
 ```sh
 ./build.sh              # compile en Release
@@ -23,13 +23,22 @@ Sur Packarch : `sudo pacman -S jellypass` (dépôt `[packarch]`).
 
 Toute la cryptographie est confiée à **Botan 3**.
 
-- Clé dérivée du mot de passe maître par **Argon2id** (256 Mio, 3 passes, sel aléatoire).
-- Base chiffrée en **Serpent-256** (mode GCM, authentifié) ; l'en-tête est authentifié, un nouveau nonce est tiré à chaque enregistrement.
-- Les bases de l'ancien format (XChaCha20-Poly1305, JellyPass 0.1.x) sont converties automatiquement à leur ouverture :
-  le fichier d'origine est d'abord copié en `<base>.jpdb.v1-xchacha20.bak`, puis la base est réécrite avec un nouveau sel.
+- Clé maîtresse dérivée du mot de passe maître par **Argon2id** (1 Gio, 3 passes, 4 fils, sel aléatoire ;
+  moins de mémoire, jusqu'à 256 Mio, si l'ordinateur n'en a pas assez à la création).
+- Base chiffrée par une **cascade triple** de chiffrements authentifiés, de l'intérieur vers l'extérieur :
+  **XChaCha20-Poly1305**, **AES-256/GCM** et **Serpent-256/GCM**. Les trois doivent être cassés pour lire la base.
+- Chaque couche a sa propre clé et son propre nonce, dérivés de la clé maîtresse par HKDF-SHA-512 avec un sel de
+  256 bits **tiré à chaque enregistrement** : jamais deux fois la même clé avec le même nonce. L'en-tête est authentifié
+  par chaque couche.
+- Les bases des anciens formats (XChaCha20-Poly1305 seul : JellyPass 0.1 ; Serpent-256 seul : 0.2) sont converties
+  automatiquement à leur ouverture : le fichier d'origine est d'abord copié en `<base>.jpdb.v1-xchacha20.bak` ou
+  `<base>.jpdb.v2-serpent.bak`, puis la base est réécrite avec une nouvelle clé maîtresse.
+- À la création ou au changement du mot de passe maître, sa robustesse est estimée (zxcvbn) ; un mot de passe
+  faible déclenche un avertissement, sans être interdit.
 - Écriture atomique (`QSaveFile`), fichier en `0600`, enregistrement automatique après chaque modification.
 - Clé en mémoire protégée (`Botan::secure_vector` : mémoire verrouillée, effacée à la libération), core dumps désactivés.
-- Verrouillage automatique après 10 min d'inactivité ; presse-papiers effacé après 20 s (et masqué de l'historique Klipper).
+- Verrouillage automatique après 10 min d'inactivité, à la mise en veille de l'ordinateur et au verrouillage de la
+  session ou de l'écran (signaux D-Bus de logind et des économiseurs d'écran) ; presse-papiers effacé après 20 s (et masqué de l'historique Klipper).
 
 ## Corbeille
 

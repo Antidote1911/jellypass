@@ -1,6 +1,7 @@
 #include "MasterPasswordDialog.h"
 
 #include "PasswordField.h"
+#include "generator/PasswordHealth.h"
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -9,6 +10,11 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QVBoxLayout>
+
+namespace {
+// En dessous de cette robustesse estimée (zxcvbn, en bits), un avertissement demande confirmation.
+constexpr double WeakEntropyBits = 50.0;
+} // namespace
 
 MasterPasswordDialog::MasterPasswordDialog(const QString& title, QWidget* parent)
     : QDialog(parent)
@@ -62,11 +68,22 @@ void MasterPasswordDialog::validate()
     else if (a != m_second->text())
         m_message->setText(QStringLiteral("<span style='color:#c0392b'>%1</span>")
                                .arg(tr("Les deux mots de passe ne correspondent pas.")));
-    else if (a.size() < 12)
-        m_message->setText(QStringLiteral("<span style='color:#d68910'>%1</span>")
-                               .arg(tr("Mot de passe court : 12 caractères ou plus recommandés.")));
-    else
-        m_message->setText(QStringLiteral("<span style='color:#1e8449'>%1</span>").arg(tr("OK")));
+    else {
+        // Robustesse estimée par zxcvbn (comme dans le générateur).
+        const PasswordHealth health(a);
+        const QString bits = QString::number(health.entropy(), 'f', 0);
+        if (health.entropy() < WeakEntropyBits)
+            m_message->setText(QStringLiteral("<span style='color:#e05a50'>%1</span>")
+                                   .arg(tr("Mot de passe faible (environ %1 bits) : préférez une phrase de plusieurs "
+                                           "mots ou le générateur.")
+                                            .arg(bits)));
+        else if (health.quality() == PasswordHealth::Quality::Weak)
+            m_message->setText(QStringLiteral("<span style='color:#d68910'>%1</span>")
+                                   .arg(tr("Robustesse moyenne (environ %1 bits).").arg(bits)));
+        else
+            m_message->setText(QStringLiteral("<span style='color:#5cb87e'>%1</span>")
+                                   .arg(tr("Bonne robustesse (environ %1 bits).").arg(bits)));
+    }
 }
 
 void MasterPasswordDialog::accept()
@@ -74,6 +91,18 @@ void MasterPasswordDialog::accept()
     if (m_first->text().isEmpty() || m_first->text() != m_second->text()) {
         QMessageBox::warning(this, windowTitle(), tr("Les mots de passe sont vides ou ne correspondent pas."));
         return;
+    }
+    // Mot de passe faible : avertissement, sans l'interdire.
+    const PasswordHealth health(m_first->text());
+    if (health.entropy() < WeakEntropyBits) {
+        const auto answer = QMessageBox::warning(
+            this, tr("Mot de passe maître faible"),
+            tr("Ce mot de passe maître est faible (environ %1 bits) : s'il est deviné, toute la base est lisible, "
+               "quel que soit le chiffrement.\n\nL'utiliser quand même ?")
+                .arg(QString::number(health.entropy(), 'f', 0)),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes)
+            return;
     }
     QDialog::accept();
 }

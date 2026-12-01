@@ -9,43 +9,51 @@
 #include <QSaveFile>
 
 // Format de fichier (.jpdb) :
-//   "JPDB" | version u16 | réservé u16 | opsLimit u64 | memLimit u64 | sel | nonce | texte chiffré
+//   "JPDB" | version u16 | fils u16 | opsLimit u64 | memLimit u64 | sel | sel d'enregistrement | texte chiffré
 // L'en-tête complet est utilisé comme données associées (AAD) : toute
 // modification de l'en-tête invalide l'authentification.
-//   version 1 : XChaCha20-Poly1305, nonce de 24 octets (lue seulement, convertie à l'ouverture)
-//   version 2 : Serpent-256/GCM, nonce de 12 octets
+//   version 3 : cascade XChaCha20-Poly1305 → AES-256/GCM → Serpent-256/GCM ; « fils » est le
+//               parallélisme d'Argon2id ; le sel d'enregistrement (32 octets) est neuf à chaque écriture
+//   version 2 : Serpent-256/GCM seul ; « fils » vaut 0 (1 fil) ; nonce de 12 octets à la place du sel
+//               d'enregistrement
+//   version 1 : XChaCha20-Poly1305 seul, nonce de 24 octets
+// Les versions 1 et 2 sont lues seulement, et converties à l'ouverture.
 
 namespace {
 
 constexpr char Magic[] = "JPDB";
-constexpr quint16 LegacyFormatVersion = 1; // XChaCha20-Poly1305
-constexpr quint16 FormatVersion = 2;       // Serpent-256/GCM
-constexpr crypto::Cipher FormatCipher = crypto::Cipher::Serpent256Gcm;
-
-crypto::Cipher cipherFor(quint16 version)
-{
-    return version == LegacyFormatVersion ? crypto::Cipher::XChaCha20Poly1305 : crypto::Cipher::Serpent256Gcm;
-}
+constexpr quint16 FormatVersion = 3;
 
 QString tr(const char* s)
 {
     return QCoreApplication::translate("Database", s);
 }
 
-int headerSize(crypto::Cipher cipher)
+crypto::LegacyCipher legacyCipher(quint16 version)
 {
-    return 4 + 2 + 2 + 8 + 8 + crypto::saltSize() + crypto::nonceSize(cipher);
+    return version == 1 ? crypto::LegacyCipher::XChaCha20Poly1305 : crypto::LegacyCipher::Serpent256Gcm;
 }
 
-QByteArray buildHeader(const crypto::KdfParams& p, const QByteArray& nonce)
+// Taille du dernier champ de l'en-tête : sel d'enregistrement (version 3) ou nonce (versions 1 et 2).
+int tailSize(quint16 version)
+{
+    return version == FormatVersion ? crypto::fileSaltSize() : crypto::legacyNonceSize(legacyCipher(version));
+}
+
+int headerSize(quint16 version)
+{
+    return 4 + 2 + 2 + 8 + 8 + crypto::saltSize() + tailSize(version);
+}
+
+QByteArray buildHeader(const crypto::KdfParams& p, const QByteArray& fileSalt)
 {
     QByteArray header;
     QDataStream ds(&header, QIODevice::WriteOnly);
     ds.setByteOrder(QDataStream::BigEndian);
     ds.writeRawData(Magic, 4);
-    ds << FormatVersion << quint16(0) << p.opsLimit << p.memLimit;
+    ds << FormatVersion << static_cast<quint16>(p.parallelism) << p.opsLimit << p.memLimit;
     ds.writeRawData(p.salt.constData(), static_cast<int>(p.salt.size()));
-    ds.writeRawData(nonce.constData(), static_cast<int>(nonce.size()));
+    ds.writeRawData(fileSalt.constData(), static_cast<int>(fileSalt.size()));
     return header;
 }
 
@@ -100,9 +108,8 @@ std::unique_ptr<Database> Database::create(const QString& path, const QString& m
 {
     std::unique_ptr<Database> db(new Database);
     db->m_path = path;
-    db->m_params = crypto::newKdfParams();
     db->m_key = std::make_unique<SecureKey>();
-    if (!crypto::deriveKey(masterPassword, db->m_params, *db->m_key)) {
+    if (!crypto::deriveNewKey(masterPassword, db->m_params, *db->m_key)) {
         if (error) *error = tr("La dérivation de la clé a échoué (mémoire insuffisante ?).");
         return nullptr;
     }
@@ -136,12 +143,11 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
         return nullptr;
     }
     const quint16 version = static_cast<quint16>((static_cast<uchar>(data.at(4)) << 8) | static_cast<uchar>(data.at(5)));
-    if (version != FormatVersion && version != LegacyFormatVersion) {
+    if (version < 1 || version > FormatVersion) {
         if (error) *error = tr("Version de format non prise en charge (%1).").arg(version);
         return nullptr;
     }
-    const crypto::Cipher cipher = cipherFor(version);
-    const int hSize = headerSize(cipher);
+    const int hSize = headerSize(version);
     if (data.size() < hSize + crypto::macSize()) {
         if (error) *error = tr("Ce fichier n'est pas une base JellyPass valide.");
         return nullptr;
@@ -151,13 +157,14 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
     QDataStream ds(header);
     ds.setByteOrder(QDataStream::BigEndian);
     ds.skipRawData(6);
-    quint16 reserved = 0;
+    quint16 threads = 0;
     crypto::KdfParams params;
-    ds >> reserved >> params.opsLimit >> params.memLimit;
+    ds >> threads >> params.opsLimit >> params.memLimit;
+    params.parallelism = version == FormatVersion ? threads : 1; // champ réservé (0) avant la version 3
     params.salt.resize(crypto::saltSize());
     ds.readRawData(params.salt.data(), crypto::saltSize());
-    QByteArray nonce(crypto::nonceSize(cipher), Qt::Uninitialized);
-    ds.readRawData(nonce.data(), crypto::nonceSize(cipher));
+    QByteArray tail(tailSize(version), Qt::Uninitialized); // sel d'enregistrement, ou nonce (versions 1 et 2)
+    ds.readRawData(tail.data(), static_cast<int>(tail.size()));
 
     std::unique_ptr<Database> db(new Database);
     db->m_path = path;
@@ -168,7 +175,9 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
         return nullptr;
     }
 
-    auto plain = crypto::decrypt(cipher, data.mid(hSize), header, nonce, *db->m_key);
+    auto plain = version == FormatVersion
+                     ? crypto::openCascade(data.mid(hSize), header, tail, *db->m_key)
+                     : crypto::decryptLegacy(legacyCipher(version), data.mid(hSize), header, tail, *db->m_key);
     if (!plain) {
         if (error) *error = tr("Mot de passe maître incorrect ou fichier corrompu.");
         return nullptr;
@@ -180,36 +189,37 @@ std::unique_ptr<Database> Database::open(const QString& path, const QString& mas
         return nullptr;
     }
 
-    if (version == LegacyFormatVersion && !db->upgradeFromLegacy(masterPassword, error))
+    if (version != FormatVersion && !db->upgradeFromLegacy(version, masterPassword, error))
         return nullptr;
     return db;
 }
 
-// Conversion d'une base au format 1 (XChaCha20-Poly1305) en Serpent-256 : le fichier d'origine est
-// d'abord copié à côté (« .v1-xchacha20.bak », toujours chiffré par le même mot de passe), puis
-// la base est réécrite avec un nouveau sel, donc une nouvelle clé (jamais la même clé pour les
-// deux algorithmes). En cas d'échec, le fichier d'origine reste intact.
-bool Database::upgradeFromLegacy(const QString& masterPassword, QString* error)
+// Conversion d'une base d'un ancien format (1 : XChaCha20-Poly1305, 2 : Serpent-256) au format
+// actuel : le fichier d'origine est d'abord copié à côté (« .v1-xchacha20.bak » ou « .v2-serpent.bak »,
+// toujours chiffré par le même mot de passe), puis la base est réécrite avec un nouveau sel, donc une
+// nouvelle clé maîtresse (jamais la même clé pour deux formats). En cas d'échec, le fichier d'origine
+// reste intact.
+bool Database::upgradeFromLegacy(quint16 version, const QString& masterPassword, QString* error)
 {
-    const QString backup = m_path + QStringLiteral(".v1-xchacha20.bak");
+    const QString backup = m_path + (version == 1 ? QStringLiteral(".v1-xchacha20.bak") : QStringLiteral(".v2-serpent.bak"));
     if (!QFile::exists(backup) && !QFile::copy(m_path, backup)) {
-        if (error) *error = tr("Conversion en Serpent-256 impossible : la copie de sauvegarde « %1 » n'a pas pu être créée.")
+        if (error) *error = tr("Conversion de la base impossible : la copie de sauvegarde « %1 » n'a pas pu être créée.")
                                 .arg(backup);
         return false;
     }
     QFile::setPermissions(backup, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
-    auto params = crypto::newKdfParams();
+    crypto::KdfParams params;
     auto key = std::make_unique<SecureKey>();
-    if (!crypto::deriveKey(masterPassword, params, *key)) {
-        if (error) *error = tr("Conversion en Serpent-256 impossible : la dérivation de la clé a échoué.");
+    if (!crypto::deriveNewKey(masterPassword, params, *key)) {
+        if (error) *error = tr("Conversion de la base impossible : la dérivation de la clé a échoué.");
         return false;
     }
     m_params = params;
     m_key = std::move(key);
     QString saveError;
     if (!save(&saveError)) {
-        if (error) *error = tr("Conversion en Serpent-256 impossible : %1").arg(saveError);
+        if (error) *error = tr("Conversion de la base impossible : %1").arg(saveError);
         return false;
     }
     m_upgradeBackup = backup;
@@ -218,10 +228,11 @@ bool Database::upgradeFromLegacy(const QString& masterPassword, QString* error)
 
 bool Database::save(QString* error)
 {
-    const QByteArray nonce = crypto::randomBytes(crypto::nonceSize(FormatCipher));
-    const QByteArray header = buildHeader(m_params, nonce);
+    // Sel neuf à chaque enregistrement : les sous-clés et les nonces de la cascade en dépendent.
+    const QByteArray fileSalt = crypto::randomBytes(crypto::fileSaltSize());
+    const QByteArray header = buildHeader(m_params, fileSalt);
     QByteArray plain = toJson();
-    const QByteArray cipher = crypto::encrypt(FormatCipher, plain, header, nonce, *m_key);
+    const QByteArray cipher = crypto::sealCascade(plain, header, fileSalt, *m_key);
     crypto::wipe(plain);
 
     // Écriture atomique : le fichier n'est remplacé qu'une fois entièrement écrit.
@@ -242,9 +253,9 @@ bool Database::save(QString* error)
 
 bool Database::changeMasterPassword(const QString& newPassword, QString* error)
 {
-    auto params = crypto::newKdfParams();
+    crypto::KdfParams params;
     auto key = std::make_unique<SecureKey>();
-    if (!crypto::deriveKey(newPassword, params, *key)) {
+    if (!crypto::deriveNewKey(newPassword, params, *key)) {
         if (error) *error = tr("La dérivation de la clé a échoué.");
         return false;
     }

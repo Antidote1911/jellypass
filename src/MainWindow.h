@@ -52,6 +52,7 @@ private:
     void showUnlock(const QString& path);
     void unlock();
     void lockDatabase();
+    void lockNow();
     void changeMasterPassword();
     void onDatabaseOpened(std::unique_ptr<Database> db);
     bool persist();
