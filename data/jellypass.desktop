@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=JellyPass
+GenericName=Password Manager
+GenericName[fr]=Gestionnaire de mots de passe
+Comment=Encrypted password manager with Jellyfin account management
+Comment[fr]=Gestionnaire de mots de passe chiffré avec gestion des comptes Jellyfin
+Exec=jellypass %f
+Icon=jellypass
+Terminal=false
+Categories=Qt;Utility;Security;
+Keywords=password;vault;jellyfin;jellyseerr;mot de passe;coffre;
+MimeType=application/x-jellypass-database;
+StartupWMClass=jellypass

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-jellypass-database">
+    <comment>JellyPass database</comment>
+    <comment xml:lang="fr">Base JellyPass</comment>
+    <icon name="jellypass"/>
+    <glob pattern="*.jpdb"/>
+  </mime-type>
+</mime-info>

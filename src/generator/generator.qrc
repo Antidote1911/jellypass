@@ -1,0 +1,8 @@
+<RCC>
+    <qresource prefix="/generator">
+        <file>pixmaps/password-show-off.svg</file>
+        <file>pixmaps/password-show-on.svg</file>
+        <file>pixmaps/refresh.svg</file>
+        <file>pixmaps/clipboard.svg</file>
+    </qresource>
+</RCC>
