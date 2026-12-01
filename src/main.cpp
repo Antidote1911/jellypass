@@ -6,6 +6,10 @@
 #include <QCommandLineParser>
 #include <QIcon>
 #include <QLibraryInfo>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QStandardPaths>
+#include <QFileInfo>
 #include <QLocale>
 #include <QTranslator>
 #include <QMessageBox>
@@ -52,9 +56,51 @@ int main(int argc, char* argv[])
     parser.addPositionalArgument(QStringLiteral("base"), QObject::tr("Fichier .jpdb à ouvrir"));
     parser.process(app);
 
+    const QString requested = parser.positionalArguments().isEmpty()
+                                  ? QString()
+                                  : QFileInfo(parser.positionalArguments().constFirst()).absoluteFilePath();
+
+    // Instance unique : si JellyPass tourne déjà (peut-être caché dans la zone de notification), on lui
+    // demande d'afficher sa fenêtre, et d'ouvrir la base passée en argument, puis on s'arrête là.
+    // Socket dans le dossier privé de l'utilisateur ($XDG_RUNTIME_DIR), accessible à lui seul.
+    QString runtimeDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (runtimeDir.isEmpty())
+        runtimeDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    const QString socketName = runtimeDir + QStringLiteral("/jellypass.sock");
+    {
+        QLocalSocket probe;
+        probe.connectToServer(socketName);
+        if (probe.waitForConnected(500)) {
+            probe.write(requested.toUtf8());
+            probe.waitForBytesWritten(1000);
+            probe.disconnectFromServer();
+            return 0;
+        }
+    }
+
+    // Fermer la fenêtre peut seulement la cacher : c'est MainWindow qui décide de quitter.
+    QApplication::setQuitOnLastWindowClosed(false);
+
     MainWindow window;
-    if (!parser.positionalArguments().isEmpty())
-        window.openPath(parser.positionalArguments().constFirst());
+    QLocalServer server;
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    QLocalServer::removeServer(socketName); // socket laissée par une instance qui s'est mal terminée
+    server.listen(socketName);
+    QObject::connect(&server, &QLocalServer::newConnection, &window, [&server, &window] {
+        while (QLocalSocket* client = server.nextPendingConnection()) {
+            const auto handle = [client, &window] {
+                window.activateFromOtherInstance(QString::fromUtf8(client->readAll()));
+                client->deleteLater();
+            };
+            if (client->state() == QLocalSocket::UnconnectedState)
+                handle(); // l'autre instance a déjà tout envoyé et s'est déconnectée
+            else
+                QObject::connect(client, &QLocalSocket::disconnected, &window, handle);
+        }
+    });
+
+    if (!requested.isEmpty())
+        window.openPath(requested);
     window.show();
     return app.exec();
 }

@@ -85,6 +85,15 @@ Les mots de passe sont affichés en clair dans les listes (colonne « Mot de pas
 d'informations ; *Affichage → Masquer les mots de passe* (ou clic droit sur la liste) les remplace par
 `••••••••`. Les colonnes s'ajustent à leur contenu.
 
+## Zone de notification
+
+Fermer la fenêtre **cache JellyPass dans la zone de notification** au lieu de le quitter (réglage :
+*Affichage → Rester dans la zone de notification à la fermeture*, coché par défaut). Un clic sur l'icône
+affiche ou cache la fenêtre ; clic droit : verrouiller, quitter. *Base → Quitter* (Ctrl+Q) quitte vraiment.
+Relancer JellyPass alors qu'il tourne déjà réaffiche sa fenêtre (une seule instance). Caché, il reste
+soumis au verrouillage par inactivité, à la mise en veille et au verrouillage de l'écran. Sans zone de
+notification (bureau qui n'en a pas), fermer la fenêtre quitte.
+
 Le style des boutons de la barre d'outils (icônes seules, texte sous / à côté, texte seul) se règle
 dans *Affichage* ou par clic droit sur la barre.
 

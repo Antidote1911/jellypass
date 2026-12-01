@@ -6,6 +6,7 @@
 #include <QMainWindow>
 #include <QDialog>
 #include <QPointer>
+#include <QSystemTrayIcon>
 #include <QTimer>
 
 #include <memory>
@@ -32,6 +33,9 @@ public:
     ~MainWindow() override;
 
     void openPath(const QString& path);
+    // JellyPass relancé alors qu'il tourne déjà (fenêtre peut-être cachée dans la zone de
+    // notification) : la fenêtre est réaffichée, et `path` ouvert s'il n'est pas déjà la base ouverte.
+    void activateFromOtherInstance(const QString& path);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -53,6 +57,9 @@ private:
     void unlock();
     void lockDatabase();
     void lockNow();
+    void setupTray();
+    void showWindow();
+    void quitApplication();
     void changeMasterPassword();
     void onDatabaseOpened(std::unique_ptr<Database> db);
     bool persist();
@@ -167,6 +174,9 @@ private:
     QAction* m_actAbout = nullptr;
     QAction* m_actGenerator = nullptr;
     QAction* m_actHidePasswords = nullptr;
+    QAction* m_actCloseToTray = nullptr;
+    QSystemTrayIcon* m_tray = nullptr;
+    bool m_quitting = false; // « Quitter » demandé : la fermeture ne cache pas la fenêtre
     QPointer<PasswordGeneratorDialog> m_generator; // générateur autonome (non modal)
     QPointer<QDialog> m_embedded;                  // fenêtre affichée dans la fenêtre principale
 };

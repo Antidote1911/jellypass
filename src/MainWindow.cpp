@@ -196,6 +196,8 @@ MainWindow::MainWindow(QWidget* parent)
     });
     qApp->installEventFilter(this);
 
+    setupTray();
+
     // Mise en veille de l'ordinateur, verrouillage de la session ou de l'écran : base verrouillée.
     connect(new ScreenLockListener(this), &ScreenLockListener::lockRequested, this, &MainWindow::lockNow);
 
@@ -273,7 +275,7 @@ void MainWindow::buildActions()
     connect(m_actOpen, &QAction::triggered, this, &MainWindow::openDatabase);
     connect(m_actLock, &QAction::triggered, this, &MainWindow::lockDatabase);
     connect(m_actChangePassword, &QAction::triggered, this, &MainWindow::changeMasterPassword);
-    connect(m_actQuit, &QAction::triggered, this, &QWidget::close);
+    connect(m_actQuit, &QAction::triggered, this, &MainWindow::quitApplication);
     connect(m_actAdd, &QAction::triggered, this, &MainWindow::addItem);
     connect(m_actEdit, &QAction::triggered, this, &MainWindow::editItem);
     connect(m_actDelete, &QAction::triggered, this, &MainWindow::deleteItem);
@@ -364,6 +366,16 @@ void MainWindow::buildMenus()
         });
     }
     tb->setToolButtonStyle(saved);
+    // Fermer la fenêtre la cache dans la zone de notification (par défaut) au lieu de quitter.
+    view->addSeparator();
+    m_actCloseToTray = view->addAction(tr("&Rester dans la zone de notification à la fermeture"));
+    m_actCloseToTray->setCheckable(true);
+    m_actCloseToTray->setChecked(QSettings().value("ui/closeToTray", true).toBool());
+    connect(m_actCloseToTray, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue("ui/closeToTray", on);
+        if (m_tray)
+            m_tray->setVisible(on);
+    });
     // Mots de passe : affichés en clair par défaut (listes et panneau d'informations).
     view->addSeparator();
     m_actHidePasswords = view->addAction(GroupIcons::icon(QStringLiteral("lock")), tr("&Masquer les mots de passe"));
@@ -912,12 +924,86 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     return QMainWindow::eventFilter(watched, event);
 }
 
+// Icône de la zone de notification : clic pour afficher ou cacher la fenêtre, menu pour verrouiller
+// ou quitter. Elle n'est visible que si « Rester dans la zone de notification » est coché.
+void MainWindow::setupTray()
+{
+    m_tray = new QSystemTrayIcon(QApplication::windowIcon(), this);
+    m_tray->setToolTip(QStringLiteral("JellyPass"));
+    auto* menu = new QMenu(this);
+    QAction* toggle = menu->addAction(tr("Afficher ou cacher JellyPass"));
+    connect(toggle, &QAction::triggered, this, [this] {
+        if (isVisible() && !isMinimized())
+            hide();
+        else
+            showWindow();
+    });
+    menu->addAction(m_actLock);
+    menu->addSeparator();
+    menu->addAction(m_actQuit);
+    m_tray->setContextMenu(menu);
+    connect(m_tray, &QSystemTrayIcon::activated, this, [toggle](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+            toggle->trigger();
+    });
+    m_tray->setVisible(m_actCloseToTray->isChecked());
+
+    // Fin de session (déconnexion, extinction) : la fermeture doit vraiment quitter.
+    connect(qApp, &QGuiApplication::commitDataRequest, this, [this] { m_quitting = true; });
+}
+
+void MainWindow::showWindow()
+{
+    if (isMinimized())
+        showNormal();
+    show();
+    raise();
+    activateWindow();
+}
+
+void MainWindow::activateFromOtherInstance(const QString& path)
+{
+    showWindow();
+    if (path.isEmpty())
+        return;
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    if (!m_db || QFileInfo(m_db->path()).absoluteFilePath() != absolute)
+        openPath(absolute);
+}
+
+void MainWindow::quitApplication()
+{
+    m_quitting = true;
+    close();
+}
+
 void MainWindow::closeEvent(QCloseEvent* event)
 {
     QSettings().setValue("window/geometry", saveGeometry());
+
+    // Fermeture de la fenêtre : elle est cachée dans la zone de notification (si l'option est cochée
+    // et qu'une zone de notification existe), la base reste dans l'état où elle est ; le
+    // verrouillage par inactivité continue de s'appliquer.
+    if (!m_quitting && m_actCloseToTray->isChecked() && m_tray && m_tray->isVisible()
+        && QSystemTrayIcon::isSystemTrayAvailable()) {
+        event->ignore();
+        hide();
+        if (!QSettings().value("ui/trayHintShown", false).toBool()) { // expliqué une seule fois
+            QSettings().setValue("ui/trayHintShown", true);
+            m_tray->showMessage(QStringLiteral("JellyPass"),
+                                tr("JellyPass reste ouvert dans la zone de notification. Pour le quitter : menu Base → "
+                                   "Quitter, ou clic droit sur l'icône. Réglage : Affichage → Rester dans la zone de "
+                                   "notification à la fermeture."),
+                                QApplication::windowIcon(), 10000);
+        }
+        return;
+    }
+
     if (m_embedded)
         m_embedded->reject();
     event->accept();
+    // La fermeture de la dernière fenêtre ne quitte plus toute seule (voir main.cpp).
+    QMetaObject::invokeMethod(qApp, &QCoreApplication::quit, Qt::QueuedConnection);
 }
 
 // ---------------------------------------------------------------------------
