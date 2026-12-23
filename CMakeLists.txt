@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(JellyPass VERSION 0.4.1 LANGUAGES C CXX)
+project(JellyPass VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,8 +17,7 @@ add_library(zxcvbn STATIC src/generator/zxcvbn/zxcvbn.c)
 target_include_directories(zxcvbn PUBLIC src/generator/zxcvbn)
 set_target_properties(zxcvbn PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
 
-qt_add_executable(jellypass
-    src/main.cpp
+add_library(jellypass_core OBJECT
     src/Crypto.h src/Crypto.cpp
     src/Database.h src/Database.cpp
     src/JellyfinClient.h src/JellyfinClient.cpp
@@ -50,9 +49,25 @@ qt_add_executable(jellypass
     src/Theme.h src/Theme.cpp
 )
 
-target_compile_definitions(jellypass PRIVATE JELLYPASS_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(jellypass_core PUBLIC JELLYPASS_VERSION="${PROJECT_VERSION}")
+target_compile_options(jellypass_core PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(jellypass_core PUBLIC Qt6::Widgets Qt6::Network Qt6::Svg Qt6::DBus PkgConfig::BOTAN zxcvbn)
+
+qt_add_executable(jellypass src/main.cpp)
+target_link_libraries(jellypass PRIVATE jellypass_core)
 target_compile_options(jellypass PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(jellypass PRIVATE Qt6::Widgets Qt6::Network Qt6::Svg Qt6::DBus PkgConfig::BOTAN zxcvbn)
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(vault_tests tests/vault_tests.cpp)
+    target_include_directories(vault_tests PRIVATE src)
+    target_link_libraries(vault_tests PRIVATE jellypass_core Qt6::Test)
+    foreach(test retryEntrySave cancelEntrySave staleSyncReply)
+        add_test(NAME ${test} COMMAND vault_tests ${test})
+        set_tests_properties(${test} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=" TIMEOUT 30)
+    endforeach()
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS jellypass RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})

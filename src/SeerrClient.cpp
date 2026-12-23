@@ -19,6 +19,7 @@ SeerrClient::SeerrClient(QObject* parent)
 
 void SeerrClient::setServer(const QString& url, const QString& apiKey)
 {
+    ++m_session;
     m_base = JellyfinClient::normalizeUrl(url);
     m_apiKey = apiKey.trimmed();
 }
@@ -42,8 +43,10 @@ void SeerrClient::send(const QByteArray& verb, const QString& path, const QJsonD
     }
 
     QNetworkReply* reply = m_nam.sendCustomRequest(req, verb, payload);
-    connect(reply, &QNetworkReply::finished, this, [reply, cb = std::move(cb)]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, session = m_session, cb = std::move(cb)] {
         reply->deleteLater();
+        if (session != m_session)
+            return;
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray data = reply->readAll();
 

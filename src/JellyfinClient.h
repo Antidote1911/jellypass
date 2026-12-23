@@ -57,6 +57,7 @@ private:
     // entre versions de Jellyfin (404/405 → chemin suivant).
     void sendWithFallback(const QByteArray& verb, QStringList paths, const QJsonDocument& body, Callback cb);
 
+    quint64 m_session = 0;
     QNetworkAccessManager m_nam;
     QString m_base;
     QString m_apiKey;

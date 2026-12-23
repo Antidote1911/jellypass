@@ -72,20 +72,9 @@ struct JellyfinConfig
     QMap<QString, QString> libraries; // cache id -> nom, pour l'affichage hors ligne
 };
 
-class Database
+// Les modifications sont préparées sur une copie implicitement partagée des données Qt.
+struct DatabaseData
 {
-public:
-    static std::unique_ptr<Database> create(const QString& path, const QString& masterPassword, QString* error);
-    static std::unique_ptr<Database> open(const QString& path, const QString& masterPassword, QString* error);
-
-    bool save(QString* error);
-    bool changeMasterPassword(const QString& newPassword, QString* error);
-
-    QString path() const { return m_path; }
-    // Copie de sauvegarde laissée par la conversion d'une base d'un ancien format lors de son ouverture
-    // (vide si la base n'a pas été convertie).
-    QString upgradeBackup() const { return m_upgradeBackup; }
-
     PasswordEntry* findEntry(const QUuid& id);
     JellyfinUser* findJellyfinUser(const QUuid& id);
     Group* findGroup(const QUuid& id);
@@ -101,9 +90,27 @@ public:
     QUuid recycleBinId;
 
 private:
-    Database() = default;
-
+    friend class Database;
     QByteArray toJson() const;
+};
+
+class Database : public DatabaseData
+{
+public:
+    static std::unique_ptr<Database> create(const QString& path, const QString& masterPassword, QString* error);
+    static std::unique_ptr<Database> open(const QString& path, const QString& masterPassword, QString* error);
+
+    bool saveChanges(const DatabaseData& data, QString* error);
+    bool changeMasterPassword(const QString& newPassword, QString* error);
+
+    QString path() const { return m_path; }
+    // Copie de sauvegarde laissée par la conversion d'une base d'un ancien format lors de son ouverture
+    // (vide si la base n'a pas été convertie).
+    QString upgradeBackup() const { return m_upgradeBackup; }
+
+private:
+    Database() = default;
+    bool write(const DatabaseData& data, QString* error) const;
     bool fromJson(const QByteArray& json);
 
     QString m_path;

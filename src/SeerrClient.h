@@ -42,6 +42,7 @@ private:
     void send(const QByteArray& verb, const QString& path, const QJsonDocument& body, Callback cb);
     void setEmail(int seerrUserId, const QString& email, Callback cb);
 
+    quint64 m_session = 0;
     QNetworkAccessManager m_nam;
     QString m_base;
     QString m_apiKey;

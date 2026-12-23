@@ -22,6 +22,7 @@
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDialogButtonBox>
 #include <QDropEvent>
 #include <QEventLoop>
 #include <QFrame>
@@ -791,11 +792,10 @@ void MainWindow::lockDatabase()
         return;
     m_idleTimer.stop();
     if (m_embedded)
-        m_embedded->reject(); // fenêtre intégrée ouverte : annulée (l'appelant voit m_db vide)
+        m_embedded->done(QDialog::Rejected); // fenêtre intégrée ouverte : annulée (l'appelant voit m_db vide)
     m_db.reset();
     AttachmentFiles::cleanup(); // pièces jointes ouvertes : copies déchiffrées supprimées
-    m_jellyfin->setServer({}, {});
-    m_seerr->setServer({}, {});
+    applyJellyfinConfig();
     m_entryTable->setRowCount(0);
     m_jellyfinTable->setRowCount(0);
     m_tree->clear();
@@ -824,13 +824,16 @@ void MainWindow::changeMasterPassword()
         QMessageBox::critical(this, tr("Erreur"), error);
 }
 
-bool MainWindow::persist()
+bool MainWindow::persist(const DatabaseData& data, QString* error)
 {
     if (!m_db)
         return false;
-    QString error;
-    if (!m_db->save(&error)) {
-        QMessageBox::critical(this, tr("Erreur d'enregistrement"), error);
+    QString reason;
+    if (!m_db->saveChanges(data, &reason)) {
+        if (error)
+            *error = reason;
+        else
+            QMessageBox::critical(this, tr("Erreur d'enregistrement"), reason);
         return false;
     }
     statusBar()->showMessage(tr("Base enregistrée."), 2000);
@@ -1054,7 +1057,7 @@ bool MainWindow::selectedIsUser() const
     return item && item->data(UserRowRole).toBool();
 }
 
-int MainWindow::execEmbedded(QDialog& dlg)
+int MainWindow::execEmbedded(QDialog& dlg, const std::function<void(DatabaseData&)>& edit)
 {
     if (m_embedded) // une seule page à la fois
         return QDialog::Rejected;
@@ -1096,7 +1099,35 @@ int MainWindow::execEmbedded(QDialog& dlg)
 
     QEventLoop loop;
     connect(&dlg, &QDialog::finished, &loop, &QEventLoop::exit);
-    const int result = loop.exec(QEventLoop::DialogExec);
+    const quint64 session = m_session;
+    QLabel* saveError = nullptr;
+    int result;
+    for (;;) {
+        result = loop.exec(QEventLoop::DialogExec);
+        if (!edit || result != QDialog::Accepted)
+            break;
+        if (!m_db || session != m_session) {
+            result = QDialog::Rejected;
+            break;
+        }
+        DatabaseData draft = *m_db;
+        edit(draft);
+        QString error;
+        if (persist(draft, &error))
+            break;
+
+        if (!saveError) {
+            saveError = new QLabel(page);
+            saveError->setTextFormat(Qt::PlainText);
+            saveError->setWordWrap(true);
+            layout->insertWidget(2, saveError);
+            auto* buttons = dlg.findChild<QDialogButtonBox*>(QString(), Qt::FindDirectChildrenOnly);
+            if (auto* ok = buttons ? buttons->button(QDialogButtonBox::Ok) : nullptr)
+                ok->setText(tr("Réessayer"));
+        }
+        saveError->setText(tr("Modifications non enregistrées. %1").arg(error));
+        dlg.show();
+    }
 
     m_embedded = nullptr;
     menuBar()->setEnabled(true);
@@ -1418,7 +1449,7 @@ void MainWindow::updateActions()
     else
         m_actDelete->setText(tr("Envoyer à la &corbeille"));
     m_actJellyfinSettings->setEnabled(open);
-    m_actJellyfinSync->setEnabled(open);
+    m_actJellyfinSync->setEnabled(open && !m_syncInProgress);
     m_actJellyfinAdd->setEnabled(open);
     m_search->setEnabled(open);
     m_actAdd->setText(jf ? tr("&Ajouter un utilisateur") : tr("&Ajouter une entrée"));
@@ -1460,20 +1491,24 @@ void MainWindow::deleteItem()
     if (!e)
         return;
     const QString title = e->title;
+    const quint64 session = m_session;
     if (m_db->isRecycleBin(e->groupId)) {
         // Déjà dans la corbeille : suppression définitive.
         if (QMessageBox::question(this, tr("Supprimer définitivement"),
                                   tr("Supprimer définitivement l'entrée « %1 » ? Cette action est irréversible.").arg(title))
-            != QMessageBox::Yes)
+            != QMessageBox::Yes || session != m_session)
             return;
-        m_db->entries.removeIf([&id](const PasswordEntry& x) { return x.id == id; });
-        if (persist())
+        DatabaseData draft = *m_db;
+        draft.entries.removeIf([&id](const PasswordEntry& x) { return x.id == id; });
+        if (persist(draft))
             statusBar()->showMessage(tr("« %1 » supprimée définitivement.").arg(title), 4000);
     } else {
         // Envoi à la corbeille (réversible : glisser l'entrée vers un groupe pour la restaurer).
-        e->groupId = m_db->recycleBin(true)->id;
-        e->modified = QDateTime::currentDateTime();
-        if (persist())
+        DatabaseData draft = *m_db;
+        auto* entry = draft.findEntry(id);
+        entry->groupId = draft.recycleBin(true)->id;
+        entry->modified = QDateTime::currentDateTime();
+        if (persist(draft))
             statusBar()->showMessage(tr("« %1 » envoyée à la corbeille.").arg(title), 4000);
     }
     refreshGroups();
@@ -1483,15 +1518,16 @@ void MainWindow::moveEntryToGroup(const QUuid& entryId, const QUuid& groupId)
 {
     if (!m_db)
         return;
-    PasswordEntry* entry = m_db->findEntry(entryId);
-    const Group* group = m_db->findGroup(groupId);
+    DatabaseData draft = *m_db;
+    PasswordEntry* entry = draft.findEntry(entryId);
+    const Group* group = draft.findGroup(groupId);
     if (!entry || !group || entry->groupId == groupId)
         return;
     entry->groupId = groupId;
     entry->modified = QDateTime::currentDateTime();
     const QString title = entry->title;
     const QString groupName = group->name;
-    if (persist())
+    if (persist(draft))
         statusBar()->showMessage(tr("« %1 » déplacé dans « %2 ».").arg(title, groupName), 4000);
     refreshGroups();
 }
@@ -1507,10 +1543,8 @@ void MainWindow::addEntry()
     e.created = e.modified = QDateTime::currentDateTime();
 
     EntryDialog dlg(e, selectableGroups(e.groupId), true, this);
-    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg, [&](DatabaseData& draft) { draft.entries.append(dlg.entry()); }) != QDialog::Accepted)
         return;
-    m_db->entries.append(dlg.entry());
-    persist();
     refreshGroups();
     selectId(e.id);
 }
@@ -1521,11 +1555,10 @@ void MainWindow::editEntry(const QUuid& id)
     if (!e)
         return;
     EntryDialog dlg(*e, selectableGroups(e->groupId), false, this);
-    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
-        return;
-    if (auto* target = m_db->findEntry(id)) {
-        *target = dlg.entry();
-        persist();
+    if (execEmbedded(dlg, [&](DatabaseData& draft) {
+            if (auto* target = draft.findEntry(id))
+                *target = dlg.entry();
+        }) == QDialog::Accepted) {
         refreshGroups();
         selectId(id);
     }
@@ -1548,11 +1581,11 @@ void MainWindow::addJellyfinUser()
     u.created = u.modified = QDateTime::currentDateTime();
 
     JellyfinUserDialog dlg(m_jellyfin, m_seerr, m_db->jellyfin.libraries, u, true, this);
-    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg, [&](DatabaseData& draft) {
+            rememberLibraries(draft, dlg.fetchedLibraries());
+            draft.jellyfinUsers.append(dlg.user());
+        }) != QDialog::Accepted)
         return;
-    rememberLibraries(dlg.fetchedLibraries());
-    m_db->jellyfinUsers.append(dlg.user());
-    persist();
     refreshGroups();
     selectId(u.id);
 }
@@ -1563,12 +1596,11 @@ void MainWindow::editJellyfinUser(const QUuid& id)
     if (!u)
         return;
     JellyfinUserDialog dlg(m_jellyfin, m_seerr, m_db->jellyfin.libraries, *u, false, this);
-    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
-        return;
-    rememberLibraries(dlg.fetchedLibraries());
-    if (auto* target = m_db->findJellyfinUser(id)) {
-        *target = dlg.user();
-        persist();
+    if (execEmbedded(dlg, [&](DatabaseData& draft) {
+            rememberLibraries(draft, dlg.fetchedLibraries());
+            if (auto* target = draft.findJellyfinUser(id))
+                *target = dlg.user();
+        }) == QDialog::Accepted) {
         refreshTable();
         selectId(id);
     }
@@ -1582,11 +1614,14 @@ void MainWindow::deleteJellyfinUser(const QUuid& id)
     const QString name = u->username;
     const QString serverId = u->serverId;
 
-    auto removeLocal = [this, id] {
-        if (!m_db) return;
-        m_db->jellyfinUsers.removeIf([&id](const JellyfinUser& x) { return x.id == id; });
-        persist();
+    const quint64 session = m_session;
+    auto removeLocal = [this, id, session] {
+        if (!m_db || session != m_session) return false;
+        DatabaseData draft = *m_db;
+        draft.jellyfinUsers.removeIf([&id](const JellyfinUser& x) { return x.id == id; });
+        if (!persist(draft)) return false;
         refreshGroups();
+        return true;
     };
 
     if (serverId.isEmpty() || !m_jellyfin->isConfigured()) {
@@ -1611,6 +1646,7 @@ void MainWindow::deleteJellyfinUser(const QUuid& id)
     box.addButton(QMessageBox::Cancel);
     box.setDefaultButton(QMessageBox::Cancel);
     box.exec();
+    if (session != m_session) return;
 
     if (box.clickedButton() == local) {
         removeLocal();
@@ -1623,7 +1659,7 @@ void MainWindow::deleteJellyfinUser(const QUuid& id)
             const int status = doc.object().value("status").toInt();
             if (ok || status == 404) { // 404 : déjà supprimé côté serveur
                 if (!m_seerr->isConfigured()) {
-                    removeLocal();
+                    if (!removeLocal()) return;
                     statusBar()->showMessage(tr("« %1 » supprimé du serveur et de la base.").arg(name), 4000);
                     return;
                 }
@@ -1632,7 +1668,7 @@ void MainWindow::deleteJellyfinUser(const QUuid& id)
                                                                                       const QString& err) {
                     if (!self) return;
                     // Le compte Jellyfin n'existe plus : on retire l'entrée quoi qu'il arrive.
-                    removeLocal();
+                    if (!removeLocal()) return;
                     if (ok) {
                         statusBar()->showMessage(
                             tr("« %1 » supprimé de Jellyfin, de Jellyseerr et de la base.").arg(name), 4000);
@@ -1666,11 +1702,8 @@ void MainWindow::addGroup()
         return;
     Group g{QUuid::createUuid(), {}, QStringLiteral("folder"), {}, {}};
     GroupDialog dlg(g, true, this);
-    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
+    if (execEmbedded(dlg, [&](DatabaseData& draft) { draft.groups.append(dlg.group()); }) != QDialog::Accepted)
         return;
-    g = dlg.group();
-    m_db->groups.append(g);
-    persist();
     refreshGroups();
     for (QTreeWidgetItemIterator it(m_tree); *it; ++it)
         if ((*it)->data(0, GroupIdRole).toUuid() == g.id)
@@ -1684,13 +1717,11 @@ void MainWindow::editGroup()
         return;
     const QUuid id = g->id;
     GroupDialog dlg(*g, false, this);
-    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
-        return;
-    if (Group* target = m_db->findGroup(id)) {
-        *target = dlg.group();
-        persist();
+    if (execEmbedded(dlg, [&](DatabaseData& draft) {
+            if (auto* target = draft.findGroup(id))
+                *target = dlg.group();
+        }) == QDialog::Accepted)
         refreshGroups();
-    }
 }
 
 bool MainWindow::isRecycleBinSelected() const
@@ -1720,6 +1751,7 @@ void MainWindow::emptyRecycleBin()
     const Group* bin = m_db ? m_db->recycleBin(false) : nullptr;
     if (!bin)
         return;
+    const quint64 session = m_session;
     const QUuid binId = bin->id;
     const auto count = std::count_if(m_db->entries.cbegin(), m_db->entries.cend(),
                                      [&binId](const PasswordEntry& e) { return e.groupId == binId; });
@@ -1731,10 +1763,11 @@ void MainWindow::emptyRecycleBin()
                               tr("Supprimer définitivement le contenu de la corbeille (%n entrée(s)) ? Cette action est "
                                  "irréversible.", nullptr, static_cast<int>(count)))
         != QMessageBox::Yes
-        || !m_db)
+        || session != m_session)
         return;
-    m_db->entries.removeIf([&binId](const PasswordEntry& e) { return e.groupId == binId; });
-    if (persist())
+    DatabaseData draft = *m_db;
+    draft.entries.removeIf([&binId](const PasswordEntry& e) { return e.groupId == binId; });
+    if (persist(draft))
         statusBar()->showMessage(tr("Corbeille vidée (%n entrée(s) supprimée(s)).", nullptr, static_cast<int>(count)), 4000);
     refreshGroups();
 }
@@ -1747,19 +1780,21 @@ void MainWindow::deleteGroup()
     const QUuid id = g->id;
     const auto count = std::count_if(m_db->entries.cbegin(), m_db->entries.cend(),
                                      [&id](const PasswordEntry& e) { return e.groupId == id; });
+    const quint64 session = m_session;
     const QString question = count == 0
         ? tr("Supprimer le groupe « %1 » ?").arg(g->name)
         : tr("Supprimer le groupe « %1 » ? Ses %2 entrée(s) seront envoyées à la corbeille.").arg(g->name).arg(count);
-    if (QMessageBox::question(this, tr("Supprimer le groupe"), question) != QMessageBox::Yes || !m_db)
+    if (QMessageBox::question(this, tr("Supprimer le groupe"), question) != QMessageBox::Yes || session != m_session)
         return;
+    DatabaseData draft = *m_db;
     if (count > 0) {
-        const QUuid binId = m_db->recycleBin(true)->id;
-        for (auto& e : m_db->entries)
+        const QUuid binId = draft.recycleBin(true)->id;
+        for (auto& e : draft.entries)
             if (e.groupId == id)
                 e.groupId = binId;
     }
-    m_db->groups.removeIf([&id](const Group& x) { return x.id == id; });
-    persist();
+    draft.groups.removeIf([&id](const Group& x) { return x.id == id; });
+    if (!persist(draft)) return;
     m_tree->setCurrentItem(m_tree->topLevelItem(0));
     refreshGroups();
 }
@@ -1843,6 +1878,9 @@ void MainWindow::openUrl()
 
 void MainWindow::applyJellyfinConfig()
 {
+    ++m_session;
+    m_syncInProgress = false;
+    statusBar()->clearMessage();
     if (m_db) {
         m_jellyfin->setServer(m_db->jellyfin.serverUrl, m_db->jellyfin.apiKey);
         m_seerr->setServer(m_db->jellyfin.seerrUrl, m_db->jellyfin.seerrApiKey);
@@ -1852,13 +1890,13 @@ void MainWindow::applyJellyfinConfig()
     }
 }
 
-void MainWindow::rememberLibraries(const QList<JellyfinClient::Library>& libs)
+void MainWindow::rememberLibraries(DatabaseData& data, const QList<JellyfinClient::Library>& libs)
 {
-    if (!m_db || libs.isEmpty())
+    if (libs.isEmpty())
         return;
-    m_db->jellyfin.libraries.clear();
+    data.jellyfin.libraries.clear();
     for (const auto& l : libs)
-        m_db->jellyfin.libraries.insert(l.id, l.name);
+        data.jellyfin.libraries.insert(l.id, l.name);
 }
 
 void MainWindow::configureJellyfin()
@@ -1866,15 +1904,18 @@ void MainWindow::configureJellyfin()
     if (!m_db)
         return;
     JellyfinSettingsDialog dlg(m_db->jellyfin, this);
-    if (execEmbedded(dlg) != QDialog::Accepted || !m_db)
-        return;
-    const JellyfinConfig updated = dlg.config();
-    m_db->jellyfin.serverUrl = updated.serverUrl;
-    m_db->jellyfin.apiKey = updated.apiKey;
-    m_db->jellyfin.seerrUrl = updated.seerrUrl;
-    m_db->jellyfin.seerrApiKey = updated.seerrApiKey;
-    applyJellyfinConfig();
-    persist();
+    bool changed = false;
+    if (execEmbedded(dlg, [&](DatabaseData& draft) {
+            JellyfinConfig updated = dlg.config();
+            const auto& current = draft.jellyfin;
+            changed = current.serverUrl != updated.serverUrl || current.apiKey != updated.apiKey
+                || current.seerrUrl != updated.seerrUrl || current.seerrApiKey != updated.seerrApiKey;
+            updated.libraries = current.libraries;
+            draft.jellyfin = std::move(updated);
+        }) == QDialog::Accepted && changed) {
+        applyJellyfinConfig();
+        updateActions();
+    }
 }
 
 // Dernière étape de la synchronisation : récupération des e-mails saisis dans
@@ -1882,6 +1923,7 @@ void MainWindow::configureJellyfin()
 void MainWindow::finishSync(const QString& summary, bool warning)
 {
     auto show = [this](const QString& text, bool warn) {
+        m_syncInProgress = false;
         updateActions();
         statusBar()->clearMessage();
         if (warn)
@@ -1906,6 +1948,7 @@ void MainWindow::finishSync(const QString& summary, bool warning)
             return;
         }
 
+        DatabaseData draft = *m_db;
         int imported = 0, conflicts = 0, matched = 0;
         for (const auto& v : users) {
             const QJsonObject su = v.toObject();
@@ -1917,7 +1960,7 @@ void MainWindow::finishSync(const QString& summary, bool warning)
             const QString jfName = su.value("jellyfinUsername").toString();
 
             JellyfinUser* local = nullptr;
-            for (auto& u : m_db->jellyfinUsers) {
+            for (auto& u : draft.jellyfinUsers) {
                 if ((!jfId.isEmpty() && u.serverId == jfId)
                     || (jfId.isEmpty() && !jfName.isEmpty() && u.username.compare(jfName, Qt::CaseInsensitive) == 0)) {
                     local = &u;
@@ -1940,7 +1983,11 @@ void MainWindow::finishSync(const QString& summary, bool warning)
             }
         }
 
-        persist();
+        QString error;
+        if (!persist(draft, &error)) {
+            show(summary + QStringLiteral("\n\n") + error, true);
+            return;
+        }
         refreshTable();
         QString text = summary + QStringLiteral("\n\n")
             + tr("Jellyseerr : %1 utilisateur(s) reconnu(s), %2 e-mail(s) importé(s).").arg(matched).arg(imported);
@@ -1955,7 +2002,7 @@ void MainWindow::finishSync(const QString& summary, bool warning)
 
 void MainWindow::syncJellyfin()
 {
-    if (!m_db)
+    if (!m_db || m_syncInProgress)
         return;
     if (!m_jellyfin->isConfigured()) {
         if (QMessageBox::question(this, tr("Jellyfin"),
@@ -1965,6 +2012,7 @@ void MainWindow::syncJellyfin()
         return;
     }
 
+    m_syncInProgress = true;
     m_actJellyfinSync->setEnabled(false);
     statusBar()->showMessage(tr("Synchronisation avec %1…").arg(m_jellyfin->baseUrl()));
     QPointer<MainWindow> self(this);
@@ -1973,26 +2021,29 @@ void MainWindow::syncJellyfin()
         if (!self) return;
         if (!m_db) return;
         if (!ok) {
+            m_syncInProgress = false;
             updateActions();
             statusBar()->clearMessage();
             QMessageBox::critical(this, tr("Erreur Jellyfin"), err);
             return;
         }
-        rememberLibraries(libs);
         QSet<QString> validLibraries;
         for (const auto& l : libs)
             validLibraries.insert(l.id);
 
-        m_jellyfin->users([this, self, validLibraries](bool ok, const QJsonDocument& doc, const QString& err) {
+        m_jellyfin->users([this, self, validLibraries, libs](bool ok, const QJsonDocument& doc, const QString& err) {
             if (!self) return;
-            updateActions();
             if (!m_db) return;
             statusBar()->clearMessage();
             if (!ok) {
+                m_syncInProgress = false;
+                updateActions();
                 QMessageBox::critical(this, tr("Erreur Jellyfin"), err);
                 return;
             }
 
+            DatabaseData draft = *m_db;
+            rememberLibraries(draft, libs);
             int added = 0, updated = 0;
             QSet<QString> onServer;
             for (const auto& v : doc.array()) {
@@ -2012,10 +2063,10 @@ void MainWindow::syncJellyfin()
                 const bool all = policy.value("EnableAllFolders").toBool();
 
                 JellyfinUser* local = nullptr;
-                for (auto& u : m_db->jellyfinUsers)
+                for (auto& u : draft.jellyfinUsers)
                     if (u.serverId == sid) { local = &u; break; }
                 if (!local) // liaison d'un utilisateur saisi localement avec le même pseudo
-                    for (auto& u : m_db->jellyfinUsers)
+                    for (auto& u : draft.jellyfinUsers)
                         if (u.serverId.isEmpty() && u.username.compare(name, Qt::CaseInsensitive) == 0) {
                             local = &u;
                             break;
@@ -2031,7 +2082,7 @@ void MainWindow::syncJellyfin()
                     if (policy.value("IsAdministrator").toBool())
                         u.notes = tr("Administrateur du serveur.");
                     u.created = u.modified = QDateTime::currentDateTime();
-                    m_db->jellyfinUsers.append(u);
+                    draft.jellyfinUsers.append(u);
                     ++added;
                 } else if (local->serverId != sid || local->username != name || local->allLibraries != all
                            || local->libraryIds != folders) {
@@ -2045,11 +2096,17 @@ void MainWindow::syncJellyfin()
             }
 
             int orphans = 0;
-            for (const auto& u : m_db->jellyfinUsers)
+            for (const auto& u : draft.jellyfinUsers)
                 if (!u.serverId.isEmpty() && !onServer.contains(u.serverId))
                     ++orphans;
 
-            persist();
+            QString error;
+            if (!persist(draft, &error)) {
+                m_syncInProgress = false;
+                updateActions();
+                QMessageBox::critical(this, tr("Erreur d'enregistrement"), error);
+                return;
+            }
             refreshGroups();
             QString msg = tr("%1 utilisateur(s) importé(s), %2 mis à jour.").arg(added).arg(updated);
             if (orphans > 0)
@@ -2092,7 +2149,7 @@ void MainWindow::syncJellyfin()
             m_actJellyfinSync->setEnabled(false);
             auto failures = std::make_shared<QStringList>();
             auto step = std::make_shared<std::function<void(int)>>();
-            *step = [this, self, pending, failures, msg, step](int i) {
+            *step = [this, self, pending, failures, msg, weakStep = std::weak_ptr(step)](int i) {
                 if (!self) return;
                 if (i >= pending.size()) {
                     updateActions();
@@ -2102,16 +2159,14 @@ void MainWindow::syncJellyfin()
                     if (!failures->isEmpty())
                         text += QLatin1Char('\n') + tr("Échecs :") + QLatin1Char('\n') + failures->join('\n');
                     finishSync(text, !failures->isEmpty());
-                    // Casse le cycle de références une fois sorti de cet appel.
-                    QTimer::singleShot(0, [step] { *step = nullptr; });
                     return;
                 }
                 const Pending& p = pending.at(i);
                 statusBar()->showMessage(tr("Restrictions : %1 (%2/%3)…").arg(p.name).arg(i + 1).arg(pending.size()));
                 m_jellyfin->updatePolicy(p.id, p.policy,
-                                         [self, step, failures, i, name = p.name](bool ok, const QJsonDocument&,
+                                         [self, step = weakStep.lock(), failures, i, name = p.name](bool ok, const QJsonDocument&,
                                                                                   const QString& err) {
-                                             if (!self || !*step) return;
+                                             if (!self || !step) return;
                                              if (!ok)
                                                  failures->append(QStringLiteral("• %1 : %2").arg(name, err));
                                              (*step)(i + 1);

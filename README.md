@@ -36,6 +36,8 @@ Toute la cryptographie est confiée à **Botan 3**.
 - À la création ou au changement du mot de passe maître, sa robustesse est estimée (zxcvbn) ; un mot de passe
   faible déclenche un avertissement, sans être interdit.
 - Écriture atomique (`QSaveFile`), fichier en `0600`, enregistrement automatique après chaque modification.
+  Si l'écriture échoue pendant l'édition, le formulaire conserve la saisie et ses pièces jointes.
+  Le bouton **Réessayer** permet de les enregistrer une fois le problème résolu.
 - Clé en mémoire protégée (`Botan::secure_vector` : mémoire verrouillée, effacée à la libération), core dumps désactivés.
 - Verrouillage automatique après 10 min d'inactivité, à la mise en veille de l'ordinateur et au verrouillage de la
   session ou de l'écran (signaux D-Bus de logind et des économiseurs d'écran) ; presse-papiers effacé après 20 s (et masqué de l'historique Klipper).
@@ -66,6 +68,7 @@ Au-delà de 20 Mio par fichier, un avertissement s'affiche : la base est réécr
    y est renseigné. En cas d'échec, nouvelle tentative au prochain enregistrement de l'utilisateur.
 4. *Jellyfin → Synchroniser* (F5) importe les comptes existants du serveur.
    Elle impose aussi les restrictions ci-dessous à tous les comptes non administrateurs.
+   Verrouiller le coffre, en ouvrir un autre ou modifier la connexion interrompt la synchronisation en cours.
 
 Modifier un utilisateur lié met à jour son pseudo, son mot de passe et ses médiathèques sur le
 serveur. Le nom réel, l'e-mail et les notes restent uniquement dans la base chiffrée.

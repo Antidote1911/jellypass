@@ -7,6 +7,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QScopeGuard>
+
+#include <exception>
 
 // Format de fichier (.jpdb) :
 //   "JPDB" | version u16 | fils u16 | opsLimit u64 | memLimit u64 | sel | sel d'enregistrement | texte chiffré
@@ -123,7 +126,7 @@ std::unique_ptr<Database> Database::create(const QString& path, const QString& m
     for (const auto& [name, icon] : defaults)
         db->groups.append({QUuid::createUuid(), QString::fromUtf8(name), QString::fromLatin1(icon), {}, {}});
 
-    if (!db->save(error))
+    if (!db->write(*db, error))
         return nullptr;
     return db;
 }
@@ -218,7 +221,7 @@ bool Database::upgradeFromLegacy(quint16 version, const QString& masterPassword,
     m_params = params;
     m_key = std::move(key);
     QString saveError;
-    if (!save(&saveError)) {
+    if (!write(*this, &saveError)) {
         if (error) *error = tr("Conversion de la base impossible : %1").arg(saveError);
         return false;
     }
@@ -226,14 +229,29 @@ bool Database::upgradeFromLegacy(quint16 version, const QString& masterPassword,
     return true;
 }
 
-bool Database::save(QString* error)
+bool Database::saveChanges(const DatabaseData& data, QString* error)
+{
+    if (!write(data, error))
+        return false;
+    DatabaseData::operator=(data);
+    return true;
+}
+
+bool Database::write(const DatabaseData& data, QString* error) const
 {
     // Sel neuf à chaque enregistrement : les sous-clés et les nonces de la cascade en dépendent.
-    const QByteArray fileSalt = crypto::randomBytes(crypto::fileSaltSize());
-    const QByteArray header = buildHeader(m_params, fileSalt);
-    QByteArray plain = toJson();
-    const QByteArray cipher = crypto::sealCascade(plain, header, fileSalt, *m_key);
-    crypto::wipe(plain);
+    QByteArray header;
+    QByteArray cipher;
+    try {
+        const QByteArray fileSalt = crypto::randomBytes(crypto::fileSaltSize());
+        header = buildHeader(m_params, fileSalt);
+        QByteArray plain = data.toJson();
+        const auto wipe = qScopeGuard([&plain] { crypto::wipe(plain); });
+        cipher = crypto::sealCascade(plain, header, fileSalt, *m_key);
+    } catch (const std::exception&) {
+        if (error) *error = tr("Impossible de préparer la base chiffrée pour l'enregistrement.");
+        return false;
+    }
 
     // Écriture atomique : le fichier n'est remplacé qu'une fois entièrement écrit.
     QSaveFile file(m_path);
@@ -242,8 +260,10 @@ bool Database::save(QString* error)
         return false;
     }
     file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-    file.write(header);
-    file.write(cipher);
+    if (file.write(header) != header.size() || file.write(cipher) != cipher.size()) {
+        if (error) *error = tr("Échec de l'enregistrement : %1").arg(file.errorString());
+        return false;
+    }
     if (!file.commit()) {
         if (error) *error = tr("Échec de l'enregistrement : %1").arg(file.errorString());
         return false;
@@ -263,7 +283,7 @@ bool Database::changeMasterPassword(const QString& newPassword, QString* error)
     auto oldKey = std::move(m_key);
     m_params = params;
     m_key = std::move(key);
-    if (!save(error)) {
+    if (!write(*this, error)) {
         m_params = oldParams;
         m_key = std::move(oldKey);
         return false;
@@ -271,28 +291,28 @@ bool Database::changeMasterPassword(const QString& newPassword, QString* error)
     return true;
 }
 
-PasswordEntry* Database::findEntry(const QUuid& id)
+PasswordEntry* DatabaseData::findEntry(const QUuid& id)
 {
     for (auto& e : entries)
         if (e.id == id) return &e;
     return nullptr;
 }
 
-JellyfinUser* Database::findJellyfinUser(const QUuid& id)
+JellyfinUser* DatabaseData::findJellyfinUser(const QUuid& id)
 {
     for (auto& u : jellyfinUsers)
         if (u.id == id) return &u;
     return nullptr;
 }
 
-Group* Database::findGroup(const QUuid& id)
+Group* DatabaseData::findGroup(const QUuid& id)
 {
     for (auto& g : groups)
         if (g.id == id) return &g;
     return nullptr;
 }
 
-Group* Database::recycleBin(bool create)
+Group* DatabaseData::recycleBin(bool create)
 {
     if (Group* g = findGroup(recycleBinId); g && !recycleBinId.isNull())
         return g;
@@ -303,7 +323,7 @@ Group* Database::recycleBin(bool create)
     return &groups.last();
 }
 
-QByteArray Database::toJson() const
+QByteArray DatabaseData::toJson() const
 {
     QJsonArray jGroups;
     for (const auto& g : groups)

@@ -9,6 +9,7 @@
 #include <QSystemTrayIcon>
 #include <QTimer>
 
+#include <functional>
 #include <memory>
 
 class PasswordField;
@@ -62,7 +63,7 @@ private:
     void quitApplication();
     void changeMasterPassword();
     void onDatabaseOpened(std::unique_ptr<Database> db);
-    bool persist();
+    bool persist(const DatabaseData& data, QString* error = nullptr);
 
     // Entrées
     void addItem();
@@ -96,7 +97,7 @@ private:
     void syncJellyfin();
     void finishSync(const QString& summary, bool warning);
     void applyJellyfinConfig();
-    void rememberLibraries(const QList<JellyfinClient::Library>& libs);
+    static void rememberLibraries(DatabaseData& data, const QList<JellyfinClient::Library>& libs);
 
     // Affichage
     void refreshGroups();
@@ -109,7 +110,7 @@ private:
     bool selectedIsUser() const; // la ligne sélectionnée est un utilisateur Jellyfin
     // Affiche `dlg` comme une page de la fenêtre principale (à la manière de KeePassXC) au lieu
     // d'une fenêtre séparée, et attend sa fermeture comme QDialog::exec().
-    int execEmbedded(QDialog& dlg);
+    int execEmbedded(QDialog& dlg, const std::function<void(DatabaseData&)>& edit = {});
     QString shownPassword(const QString& password) const;
     QUuid currentGroupId() const;
     QUuid selectedId() const;
@@ -119,6 +120,8 @@ private:
     void setDropHighlight(QTreeWidgetItem* item);
 
     std::unique_ptr<Database> m_db;
+    quint64 m_session = 0;
+    bool m_syncInProgress = false;
     QString m_pendingPath;
     JellyfinClient* m_jellyfin = nullptr;
     SeerrClient* m_seerr = nullptr;
